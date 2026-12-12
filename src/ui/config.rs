@@ -11,7 +11,9 @@ use crate::domain::Ambiente;
 use crate::domain::identificacion::validar_ruc;
 use crate::storage::models::{ConfigEmisor, ConfigSmtp};
 use crate::ui::theme::{
-    OpcionAmbiente, banner_ambiente_style, card_style, color_error, color_exito, soft_panel_style,
+    OpcionAmbiente, alert_error_style, alert_success_style, banner_ambiente_style, card_style,
+    color_texto_suave, input_rounded_style, pick_rounded_style, primary_btn_style,
+    secondary_btn_style,
 };
 
 #[derive(Debug, Clone)]
@@ -236,99 +238,143 @@ pub fn update_config_local(state: &mut ConfigState, msg: ConfigMessage) {
 pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
     let banner = container(
         row![
-            text(match state.ambiente {
-                Ambiente::Pruebas => "AMBIENTE ACTIVO: PRUEBAS (sin validez tributaria)",
-                Ambiente::Produccion => "AMBIENTE ACTIVO: PRODUCCIÓN (facturas reales ante el SRI)",
-            })
-            .size(14),
+            column![
+                text(match state.ambiente {
+                    Ambiente::Pruebas => "AMBIENTE DE PRUEBAS (Sin validez tributaria)",
+                    Ambiente::Produccion => "AMBIENTE DE PRODUCCIÓN (Emisión oficial ante el SRI)",
+                })
+                .size(14),
+                text("Recuerda pulsar 'Guardar Emisor' después de cambiar el ambiente.")
+                    .size(11),
+            ]
+            .spacing(2),
             space::horizontal(),
             pick_list(
                 OpcionAmbiente::TODOS,
                 Some(OpcionAmbiente(state.ambiente)),
                 ConfigMessage::AmbienteChanged,
             )
-            .width(Length::Fixed(270.0)),
+            .style(pick_rounded_style)
+            .width(Length::Fixed(275.0)),
         ]
         .align_y(Alignment::Center),
     )
-    .padding(12)
+    .padding(14)
     .style(banner_ambiente_style(state.ambiente))
     .width(Length::Fill);
 
     let emisor_card = container(
         column![
-            text("Datos del Emisor y Punto de Emisión").size(16),
+            text("Datos del Emisor y Secuencial").size(16),
             row![
-                text_input("RUC (13 dígitos)", &state.ruc)
-                    .on_input(ConfigMessage::RucChanged)
-                    .width(Length::Fixed(180.0)),
-                text_input("Razón social", &state.razon_social)
-                    .on_input(ConfigMessage::RazonSocialChanged)
-                    .width(Length::Fill),
-                text_input("Nombre comercial (opcional)", &state.nombre_comercial)
-                    .on_input(ConfigMessage::NombreComercialChanged)
-                    .width(Length::Fill),
+                column![
+                    text("RUC (13 dígitos)").size(11).color(color_texto_suave()),
+                    text_input("1790016919001", &state.ruc)
+                        .style(input_rounded_style)
+                        .on_input(ConfigMessage::RucChanged)
+                        .width(Length::Fixed(180.0)),
+                ]
+                .spacing(4),
+                column![
+                    text("Razón Social").size(11).color(color_texto_suave()),
+                    text_input("Razón social registrada en el SRI", &state.razon_social)
+                        .style(input_rounded_style)
+                        .on_input(ConfigMessage::RazonSocialChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    text("Nombre Comercial (opcional)").size(11).color(color_texto_suave()),
+                    text_input("Nombre comercial", &state.nombre_comercial)
+                        .style(input_rounded_style)
+                        .on_input(ConfigMessage::NombreComercialChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
             ]
-            .spacing(8),
+            .spacing(10),
             row![
-                text_input("Dirección matriz", &state.dir_matriz)
-                    .on_input(ConfigMessage::DirMatrizChanged)
-                    .width(Length::Fill),
-                text_input("Dirección establecimiento", &state.dir_establecimiento)
-                    .on_input(ConfigMessage::DirEstabChanged)
-                    .width(Length::Fill),
+                column![
+                    text("Dirección Matriz").size(11).color(color_texto_suave()),
+                    text_input("Dirección matriz", &state.dir_matriz)
+                        .style(input_rounded_style)
+                        .on_input(ConfigMessage::DirMatrizChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    text("Dirección Establecimiento").size(11).color(color_texto_suave()),
+                    text_input("Dirección establecimiento", &state.dir_establecimiento)
+                        .style(input_rounded_style)
+                        .on_input(ConfigMessage::DirEstabChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
             ]
-            .spacing(8),
+            .spacing(10),
             row![
                 text_input("Contribuyente Especial (opc.)", &state.contribuyente_especial)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::ContribEspecialChanged)
                     .width(Length::Fill),
                 text_input("Régimen RIMPE (opc.)", &state.contribuyente_rimpe)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::RimpeChanged)
                     .width(Length::Fill),
                 text_input("Agente Retención Res. (opc.)", &state.agente_retencion)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::AgenteRetChanged)
                     .width(Length::Fill),
                 checkbox(state.obligado_contabilidad)
                     .label("Obligado contabilidad")
                     .on_toggle(ConfigMessage::ObligadoToggled),
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center),
             rule::horizontal(1),
             row![
-                text("Establecimiento:").size(13),
+                text("Estab.").size(13),
                 text_input("001", &state.establecimiento)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::EstablecimientoChanged)
                     .width(Length::Fixed(65.0)),
-                text("Punto Emisión:").size(13),
+                text("Pto. Emisión").size(13),
                 text_input("001", &state.punto_emision)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::PuntoEmisionChanged)
                     .width(Length::Fixed(65.0)),
-                text("Siguiente Secuencial:").size(13),
+                text("Siguiente Secuencial").size(13),
                 text_input("1", &state.siguiente_secuencial)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::SiguienteSecChanged)
                     .width(Length::Fixed(90.0)),
                 space::horizontal(),
                 text(if state.logo_path.is_empty() {
                     "Sin logo"
                 } else {
-                    "Logo configurado"
+                    "Logo listo"
                 })
-                .size(12),
+                .size(12)
+                .color(color_texto_suave()),
                 button(text("Elegir Logo").size(12))
-                    .style(button::secondary)
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
                     .on_press(ConfigMessage::SeleccionarLogo),
                 button(text("Guardar Emisor").size(13))
-                    .style(button::primary)
+                    .padding([8, 16])
+                    .style(primary_btn_style)
                     .on_press(ConfigMessage::GuardarEmisor),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         ]
-        .spacing(10),
+        .spacing(11),
     )
-    .padding(16)
+    .padding(18)
     .style(card_style)
     .width(Length::Fill);
 
@@ -336,17 +382,21 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
         text("Certificado de Firma Electrónica (.p12 / .pfx)").size(16),
         row![
             text_input("Ruta al archivo .p12", &state.p12_path)
+                .style(input_rounded_style)
                 .on_input(|s| ConfigMessage::P12Elegido(Some(s)))
                 .width(Length::Fill),
             button(text("Elegir .p12").size(13))
-                .style(button::secondary)
+                .padding([8, 12])
+                .style(secondary_btn_style)
                 .on_press(ConfigMessage::SeleccionarP12),
             text_input("Contraseña del .p12", &state.p12_password)
+                .style(input_rounded_style)
                 .secure(true)
                 .on_input(ConfigMessage::P12PasswordChanged)
                 .width(Length::Fixed(210.0)),
             button(text("Verificar y Guardar Clave").size(13))
-                .style(button::primary)
+                .padding([8, 14])
+                .style(primary_btn_style)
                 .on_press(ConfigMessage::VerificarYGuardarP12),
         ]
         .spacing(8)
@@ -358,24 +408,24 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
         p12_col = p12_col.push(
             container(
                 column![
-                    text(format!("Titular: {}", info.titular)).size(12),
+                    text(format!("Certificado válido • Titular: {}", info.titular)).size(12),
                     text(format!("Emisor: {}", info.emisor)).size(12),
                     text(format!(
-                        "Serial (decimal): {} | Vigencia: {} -> {}",
+                        "Serial decimal: {} • Vigencia: {} -> {}",
                         info.serial_decimal, info.valido_desde, info.valido_hasta
                     ))
                     .size(12),
                 ]
                 .spacing(4),
             )
-            .padding(10)
-            .style(soft_panel_style)
+            .padding(12)
+            .style(alert_success_style)
             .width(Length::Fill),
         );
     }
 
     let p12_card = container(p12_col)
-        .padding(16)
+        .padding(18)
         .style(card_style)
         .width(Length::Fill);
 
@@ -391,65 +441,86 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
             .align_y(Alignment::Center),
             row![
                 text_input("Servidor SMTP (ej. smtp.gmail.com)", &state.smtp_host)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::SmtpHostChanged)
                     .width(Length::Fill),
                 text_input("Puerto", &state.smtp_port)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::SmtpPortChanged)
-                    .width(Length::Fixed(80.0)),
+                    .width(Length::Fixed(85.0)),
                 checkbox(state.smtp_usar_tls)
                     .label("Usar TLS/STARTTLS")
                     .on_toggle(ConfigMessage::SmtpTlsToggled),
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center),
             row![
                 text_input("Usuario SMTP", &state.smtp_usuario)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::SmtpUsuarioChanged)
                     .width(Length::Fill),
                 text_input("Contraseña / App Password", &state.smtp_password)
+                    .style(input_rounded_style)
                     .secure(true)
                     .on_input(ConfigMessage::SmtpPassChanged)
                     .width(Length::Fill),
             ]
-            .spacing(8),
+            .spacing(10),
             row![
                 text_input("Nombre del remitente", &state.smtp_remitente_nombre)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::SmtpRemitenteNombreChanged)
                     .width(Length::Fill),
                 text_input("Correo del remitente", &state.smtp_remitente_correo)
+                    .style(input_rounded_style)
                     .on_input(ConfigMessage::SmtpRemitenteCorreoChanged)
                     .width(Length::Fill),
                 button(text("Guardar SMTP").size(13))
-                    .style(button::primary)
+                    .padding([8, 14])
+                    .style(primary_btn_style)
                     .on_press(ConfigMessage::GuardarSmtp),
                 {
-                    let mut b = button(text(if state.probando_smtp {
-                        "Probando..."
-                    } else {
-                        "Probar conexión"
-                    }).size(13))
-                    .style(button::secondary);
+                    let mut b = button(
+                        text(if state.probando_smtp {
+                            "Probando..."
+                        } else {
+                            "Probar conexión"
+                        })
+                        .size(13),
+                    )
+                    .padding([8, 14])
+                    .style(secondary_btn_style);
                     if !state.probando_smtp {
                         b = b.on_press(ConfigMessage::ProbarSmtp);
                     }
                     b
                 },
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center),
         ]
-        .spacing(10),
+        .spacing(11),
     )
-    .padding(16)
+    .padding(18)
     .style(card_style)
     .width(Length::Fill);
 
     let mut root = column![banner, emisor_card, p12_card, smtp_card].spacing(14);
     if let Some(ok) = &state.mensaje_ok {
-        root = root.push(text(ok).size(14).color(color_exito()));
+        root = root.push(
+            container(text(ok).size(13))
+                .padding(12)
+                .style(alert_success_style)
+                .width(Length::Fill),
+        );
     }
     if let Some(err) = &state.mensaje_error {
-        root = root.push(text(err).size(14).color(color_error()));
+        root = root.push(
+            container(text(err).size(13))
+                .padding(12)
+                .style(alert_error_style)
+                .width(Length::Fill),
+        );
     }
 
     scrollable(root).height(Length::Fill).into()

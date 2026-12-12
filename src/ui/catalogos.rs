@@ -11,7 +11,11 @@ use rust_decimal::Decimal;
 use crate::domain::identificacion::validar_identificacion;
 use crate::domain::{TarifaIva, TipoIdentificacion};
 use crate::storage::models::{Cliente, Producto};
-use crate::ui::theme::{OpcionTarifaIva, OpcionTipoId, card_style, color_error, soft_panel_style};
+use crate::ui::theme::{
+    OpcionTarifaIva, OpcionTipoId, alert_error_style, card_style, color_exito,
+    color_texto_suave, danger_soft_btn_style, input_rounded_style, pick_rounded_style,
+    primary_btn_style, secondary_btn_style,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubTabCatalogo {
@@ -211,8 +215,16 @@ pub fn update_catalogos_local(state: &mut CatalogosState, msg: CatalogosMessage)
 
 pub fn view_catalogos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
     let tabs = row![
-        tab_btn("Clientes", SubTabCatalogo::Clientes, state.sub_tab),
-        tab_btn("Productos y Servicios", SubTabCatalogo::Productos, state.sub_tab),
+        tab_btn(
+            format!("Clientes ({})", state.clientes.len()),
+            SubTabCatalogo::Clientes,
+            state.sub_tab
+        ),
+        tab_btn(
+            format!("Productos y Servicios ({})", state.productos.len()),
+            SubTabCatalogo::Productos,
+            state.sub_tab
+        ),
     ]
     .spacing(10);
 
@@ -223,17 +235,26 @@ pub fn view_catalogos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMes
 
     let mut root = column![tabs, contenido].spacing(12).height(Length::Fill);
     if let Some(err) = &state.error_form {
-        root = root.push(text(err).size(13).color(color_error()));
+        root = root.push(
+            container(text(err).size(13))
+                .padding(10)
+                .style(alert_error_style)
+                .width(Length::Fill),
+        );
     }
     root.into()
 }
 
-fn tab_btn<'a>(label: &'a str, target: SubTabCatalogo, actual: SubTabCatalogo) -> Element<'a, CatalogosMessage> {
-    let b = button(text(label).size(14));
+fn tab_btn<'a>(
+    label: String,
+    target: SubTabCatalogo,
+    actual: SubTabCatalogo,
+) -> Element<'a, CatalogosMessage> {
+    let b = button(text(label).size(13)).padding([8, 16]);
     if target == actual {
-        b.style(button::primary)
+        b.style(primary_btn_style)
     } else {
-        b.style(button::secondary)
+        b.style(secondary_btn_style)
     }
     .on_press(CatalogosMessage::CambiarSubTab(target))
     .into()
@@ -242,59 +263,69 @@ fn tab_btn<'a>(label: &'a str, target: SubTabCatalogo, actual: SubTabCatalogo) -
 fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
     let form = container(
         column![
-            text("Agregar / Actualizar Cliente").size(15),
+            text("Agregar o Actualizar Cliente").size(15),
             row![
                 pick_list(
                     OpcionTipoId::TODAS,
                     Some(OpcionTipoId(state.cli_tipo)),
                     CatalogosMessage::ClienteTipoChanged,
                 )
+                .style(pick_rounded_style)
                 .width(Length::Fixed(190.0)),
                 text_input("Identificación", &state.cli_ident)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ClienteIdentChanged)
-                    .width(Length::Fixed(160.0)),
+                    .width(Length::Fixed(165.0)),
                 text_input("Razón social / Nombres", &state.cli_razon)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ClienteRazonChanged)
                     .width(Length::Fill),
             ]
             .spacing(8),
             row![
                 text_input("Dirección", &state.cli_dir)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ClienteDirChanged)
                     .width(Length::Fill),
                 text_input("Teléfono", &state.cli_tel)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ClienteTelChanged)
                     .width(Length::Fixed(140.0)),
                 text_input("Correo electrónico", &state.cli_correo)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ClienteCorreoChanged)
                     .width(Length::Fill),
             ]
             .spacing(8),
             row![
                 button(text("Guardar Cliente").size(13))
-                    .style(button::primary)
+                    .padding([8, 14])
+                    .style(primary_btn_style)
                     .on_press(CatalogosMessage::GuardarCliente),
                 button(text("Limpiar").size(13))
-                    .style(button::secondary)
+                    .padding([8, 12])
+                    .style(secondary_btn_style)
                     .on_press(CatalogosMessage::LimpiarFormCliente),
                 space::horizontal(),
                 button(text("Importar CSV").size(12))
-                    .style(button::secondary)
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
                     .on_press(CatalogosMessage::ImportarClientesCsv),
                 button(text("Exportar CSV").size(12))
-                    .style(button::secondary)
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
                     .on_press(CatalogosMessage::ExportarClientesCsv),
             ]
             .spacing(8),
         ]
-        .spacing(8),
+        .spacing(10),
     )
-    .padding(14)
-    .style(soft_panel_style)
+    .padding(16)
+    .style(card_style)
     .width(Length::Fill);
 
     let filtro = state.filtro_clientes.trim().to_lowercase();
-    let mut filas = column![].spacing(6);
+    let mut filas = column![].spacing(8);
     for (idx, c) in state.clientes.iter().enumerate() {
         if !filtro.is_empty()
             && !c.identificacion.to_lowercase().contains(&filtro)
@@ -306,20 +337,27 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
         filas = filas.push(
             container(
                 row![
-                    text(c.identificacion.as_str()).size(13).width(Length::Fixed(130.0)),
+                    text(c.identificacion.as_str())
+                        .size(13)
+                        .width(Length::Fixed(135.0)),
                     text(c.razon_social.as_str()).size(13).width(Length::Fill),
-                    text(c.correo.as_deref().unwrap_or("-")).size(12).width(Length::Fixed(210.0)),
+                    text(c.correo.as_deref().unwrap_or("-"))
+                        .size(12)
+                        .color(color_texto_suave())
+                        .width(Length::Fixed(220.0)),
                     button(text("Editar").size(12))
-                        .style(button::secondary)
+                        .padding([5, 10])
+                        .style(secondary_btn_style)
                         .on_press(CatalogosMessage::EditarCliente(idx)),
                     button(text("Eliminar").size(12))
-                        .style(button::danger)
+                        .padding([5, 10])
+                        .style(danger_soft_btn_style)
                         .on_press(CatalogosMessage::EliminarCliente(id)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding(8)
+            .padding(10)
             .style(card_style),
         );
     }
@@ -327,6 +365,7 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
     column![
         form,
         text_input("Filtrar clientes por identificación o nombre...", &state.filtro_clientes)
+            .style(input_rounded_style)
             .on_input(CatalogosMessage::BuscarClientesChanged),
         rule::horizontal(1),
         scrollable(filas).height(Length::Fill),
@@ -339,18 +378,22 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
 fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
     let form = container(
         column![
-            text("Agregar / Actualizar Producto o Servicio").size(15),
+            text("Agregar o Actualizar Producto / Servicio").size(15),
             row![
                 text_input("Código principal", &state.prod_codigo)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ProdCodigoChanged)
                     .width(Length::Fixed(140.0)),
                 text_input("Cód. auxiliar (opc.)", &state.prod_aux)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ProdAuxChanged)
                     .width(Length::Fixed(140.0)),
                 text_input("Descripción", &state.prod_desc)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ProdDescChanged)
                     .width(Length::Fill),
                 text_input("Precio unit.", &state.prod_precio)
+                    .style(input_rounded_style)
                     .on_input(CatalogosMessage::ProdPrecioChanged)
                     .width(Length::Fixed(100.0)),
                 pick_list(
@@ -358,34 +401,39 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
                     Some(OpcionTarifaIva(state.prod_tarifa)),
                     CatalogosMessage::ProdTarifaChanged,
                 )
+                .style(pick_rounded_style)
                 .width(Length::Fixed(120.0)),
             ]
             .spacing(8),
             row![
                 button(text("Guardar Producto").size(13))
-                    .style(button::primary)
+                    .padding([8, 14])
+                    .style(primary_btn_style)
                     .on_press(CatalogosMessage::GuardarProducto),
                 button(text("Limpiar").size(13))
-                    .style(button::secondary)
+                    .padding([8, 12])
+                    .style(secondary_btn_style)
                     .on_press(CatalogosMessage::LimpiarFormProducto),
                 space::horizontal(),
                 button(text("Importar CSV").size(12))
-                    .style(button::secondary)
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
                     .on_press(CatalogosMessage::ImportarProductosCsv),
                 button(text("Exportar CSV").size(12))
-                    .style(button::secondary)
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
                     .on_press(CatalogosMessage::ExportarProductosCsv),
             ]
             .spacing(8),
         ]
-        .spacing(8),
+        .spacing(10),
     )
-    .padding(14)
-    .style(soft_panel_style)
+    .padding(16)
+    .style(card_style)
     .width(Length::Fill);
 
     let filtro = state.filtro_productos.trim().to_lowercase();
-    let mut filas = column![].spacing(6);
+    let mut filas = column![].spacing(8);
     for (idx, p) in state.productos.iter().enumerate() {
         if !filtro.is_empty()
             && !p.codigo_principal.to_lowercase().contains(&filtro)
@@ -397,23 +445,31 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
         filas = filas.push(
             container(
                 row![
-                    text(p.codigo_principal.as_str()).size(13).width(Length::Fixed(110.0)),
+                    text(p.codigo_principal.as_str())
+                        .size(13)
+                        .width(Length::Fixed(115.0)),
                     text(p.descripcion.as_str()).size(13).width(Length::Fill),
-                    text(format!("${}", p.precio_unitario)).size(13).width(Length::Fixed(90.0)),
+                    text(format!("${}", p.precio_unitario))
+                        .size(13)
+                        .color(color_exito())
+                        .width(Length::Fixed(90.0)),
                     text(OpcionTarifaIva(p.tarifa_iva).to_string())
                         .size(12)
+                        .color(color_texto_suave())
                         .width(Length::Fixed(90.0)),
                     button(text("Editar").size(12))
-                        .style(button::secondary)
+                        .padding([5, 10])
+                        .style(secondary_btn_style)
                         .on_press(CatalogosMessage::EditarProducto(idx)),
                     button(text("Eliminar").size(12))
-                        .style(button::danger)
+                        .padding([5, 10])
+                        .style(danger_soft_btn_style)
                         .on_press(CatalogosMessage::EliminarProducto(id)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding(8)
+            .padding(10)
             .style(card_style),
         );
     }
@@ -421,6 +477,7 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
     column![
         form,
         text_input("Filtrar productos por código o descripción...", &state.filtro_productos)
+            .style(input_rounded_style)
             .on_input(CatalogosMessage::BuscarProductosChanged),
         rule::horizontal(1),
         scrollable(filas).height(Length::Fill),

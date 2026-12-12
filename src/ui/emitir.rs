@@ -17,7 +17,10 @@ use crate::sri::firma::AlgoritmoFirma;
 use crate::storage::models::{Cliente, EstadoFactura, FacturaRegistro, Producto};
 use crate::ui::theme::{
     OpcionAlgoritmo, OpcionClienteCombo, OpcionFormaPago, OpcionProductoCombo, OpcionTarifaIva,
-    OpcionTipoId, badge_estado_style, card_style, color_error, color_exito, soft_panel_style,
+    OpcionTipoId, alert_error_style, alert_success_style, badge_estado_style, card_style,
+    color_error, color_exito, color_primario, color_texto_suave, input_rounded_style,
+    pick_rounded_style, primary_btn_style, secondary_btn_style, step_badge_style,
+    table_header_style, totals_hero_style, danger_soft_btn_style,
 };
 
 #[derive(Debug, Clone)]
@@ -100,7 +103,7 @@ pub struct EmitirState {
 
 impl EmitirState {
     pub fn nuevo(clientes: &[Cliente], productos: &[Producto]) -> Self {
-        let mut s = Self {
+        Self {
             clientes_combo: combo_box::State::new(
                 clientes.iter().cloned().map(OpcionClienteCombo).collect(),
             ),
@@ -126,11 +129,7 @@ impl EmitirState {
             emitiendo: false,
             error_validacion: None,
             ultimo_resultado: None,
-        };
-        if s.lineas.is_empty() {
-            s.lineas.push(LineaBorrador::default());
         }
-        s
     }
 
     pub fn recargar_combos(&mut self, clientes: &[Cliente], productos: &[Producto]) {
@@ -202,7 +201,9 @@ impl EmitirState {
             return Err("Ingresa la razón social o nombre del comprador.".to_string());
         }
         if self.establecimiento.trim().len() != 3 || self.punto_emision.trim().len() != 3 {
-            return Err("Establecimiento y punto de emisión deben tener 3 dígitos (ej. 001).".to_string());
+            return Err(
+                "Establecimiento y punto de emisión deben tener 3 dígitos (ej. 001).".to_string(),
+            );
         }
 
         let mut detalles = Vec::with_capacity(self.lineas.len());
@@ -352,7 +353,6 @@ pub fn update_emitir(state: &mut EmitirState, msg: EmitirMessage) {
                 descuento: "0.00".to_string(),
                 tarifa_iva: sel.0.tarifa_iva,
             };
-            // Reemplazar primera línea si está vacía para mayor agilidad
             if state.lineas.len() == 1 && state.lineas[0].descripcion.trim().is_empty() {
                 state.lineas[0] = nueva;
             } else {
@@ -403,78 +403,128 @@ pub fn update_emitir(state: &mut EmitirState, msg: EmitirMessage) {
     }
 }
 
+fn section_title<'a>(num: &'a str, titulo: &'a str) -> Element<'a, EmitirMessage> {
+    row![
+        container(text(num).size(12))
+            .padding([3, 9])
+            .style(step_badge_style),
+        text(titulo).size(16),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     let (subtotal, descuento, iva, total) = state.calcular_resumen_en_vivo();
 
-    // 1. Tarjeta de Cliente
+    // 1. Cliente
     let cliente_card = container(
         column![
             row![
-                text("1. Datos del Comprador").size(16),
+                section_title("1", "Datos del Comprador"),
                 space::horizontal(),
-                button(text("Consumidor Final").size(13))
-                    .style(button::secondary)
+                button(text("Consumidor Final").size(12))
+                    .padding([6, 12])
+                    .style(secondary_btn_style)
                     .on_press(EmitirMessage::UsarConsumidorFinal),
             ]
             .align_y(Alignment::Center),
             combo_box(
                 &state.clientes_combo,
-                "Buscar cliente guardado por RUC, cédula o nombre...",
+                "Buscar cliente guardado por RUC, cédula o razón social...",
                 state.cliente_seleccionado.as_ref(),
                 EmitirMessage::SeleccionarClienteCombo,
             )
             .width(Length::Fill),
             row![
-                pick_list(
-                    OpcionTipoId::TODAS,
-                    Some(OpcionTipoId(state.tipo_id)),
-                    EmitirMessage::TipoIdChanged,
-                )
-                .width(Length::Fixed(200.0)),
-                text_input("Identificación (RUC / Cédula)", &state.identificacion)
-                    .on_input(EmitirMessage::IdentificacionChanged)
-                    .width(Length::Fixed(180.0)),
-                text_input("Razón social / Nombres", &state.razon_social)
-                    .on_input(EmitirMessage::RazonSocialChanged)
+                column![
+                    text("Tipo de identificación").size(11).color(color_texto_suave()),
+                    pick_list(
+                        OpcionTipoId::TODAS,
+                        Some(OpcionTipoId(state.tipo_id)),
+                        EmitirMessage::TipoIdChanged,
+                    )
+                    .style(pick_rounded_style)
                     .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fixed(195.0)),
+                column![
+                    text("RUC / Cédula / Pasaporte").size(11).color(color_texto_suave()),
+                    text_input("9999999999999", &state.identificacion)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::IdentificacionChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fixed(185.0)),
+                column![
+                    text("Razón Social / Nombres y Apellidos").size(11).color(color_texto_suave()),
+                    text_input("CONSUMIDOR FINAL", &state.razon_social)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::RazonSocialChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
             ]
-            .spacing(10),
+            .spacing(12),
             row![
-                text_input("Dirección (opcional)", &state.direccion)
-                    .on_input(EmitirMessage::DireccionChanged)
-                    .width(Length::Fill),
-                text_input("Correo electrónico (para envío de XML/RIDE)", &state.correo)
-                    .on_input(EmitirMessage::CorreoChanged)
-                    .width(Length::Fill),
-                checkbox(state.guardar_cliente)
-                    .label("Guardar en catálogo")
-                    .on_toggle(EmitirMessage::GuardarClienteToggled),
+                column![
+                    text("Dirección (opcional)").size(11).color(color_texto_suave()),
+                    text_input("Dirección del comprador", &state.direccion)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::DireccionChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    text("Correo electrónico (para envío automático)").size(11).color(color_texto_suave()),
+                    text_input("cliente@correo.com", &state.correo)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::CorreoChanged)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                container(
+                    checkbox(state.guardar_cliente)
+                        .label("Guardar en catálogo")
+                        .on_toggle(EmitirMessage::GuardarClienteToggled),
+                )
+                .padding([14, 4]),
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+            .spacing(12)
+            .align_y(Alignment::End),
         ]
-        .spacing(10),
+        .spacing(12),
     )
-    .padding(16)
+    .padding(18)
     .style(card_style)
     .width(Length::Fill);
 
-    // 2. Tarjeta de Detalles
-    let mut tabla = column![
+    // 2. Detalles
+    let header_tabla = container(
         row![
-            text("Código").size(12).width(Length::Fixed(95.0)),
-            text("Descripción").size(12).width(Length::Fill),
-            text("Cant.").size(12).width(Length::Fixed(70.0)),
-            text("P. Unit.").size(12).width(Length::Fixed(90.0)),
-            text("Desc.").size(12).width(Length::Fixed(75.0)),
-            text("IVA").size(12).width(Length::Fixed(115.0)),
-            text("Subtotal").size(12).width(Length::Fixed(85.0)),
+            text("CÓDIGO").size(11).color(color_texto_suave()).width(Length::Fixed(95.0)),
+            text("DESCRIPCIÓN").size(11).color(color_texto_suave()).width(Length::Fill),
+            text("CANT.").size(11).color(color_texto_suave()).width(Length::Fixed(70.0)),
+            text("P. UNIT.").size(11).color(color_texto_suave()).width(Length::Fixed(90.0)),
+            text("DESC.").size(11).color(color_texto_suave()).width(Length::Fixed(75.0)),
+            text("TARIFA").size(11).color(color_texto_suave()).width(Length::Fixed(115.0)),
+            text("SUBTOTAL").size(11).color(color_texto_suave()).width(Length::Fixed(85.0)),
             space::horizontal().width(Length::Fixed(34.0)),
         ]
-        .spacing(8),
-        rule::horizontal(1),
-    ]
-    .spacing(6);
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 10])
+    .style(table_header_style)
+    .width(Length::Fill);
+
+    let mut tabla = column![header_tabla].spacing(8);
 
     for (idx, linea) in state.lineas.iter().enumerate() {
         let cant = Decimal::from_str(linea.cantidad.trim()).unwrap_or(Decimal::ZERO);
@@ -484,18 +534,23 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
 
         let fila = row![
             text_input("Código", &linea.codigo_principal)
+                .style(input_rounded_style)
                 .on_input(move |v| EmitirMessage::LineaCodigoChanged(idx, v))
                 .width(Length::Fixed(95.0)),
             text_input("Descripción del producto o servicio", &linea.descripcion)
+                .style(input_rounded_style)
                 .on_input(move |v| EmitirMessage::LineaDescripcionChanged(idx, v))
                 .width(Length::Fill),
             text_input("1", &linea.cantidad)
+                .style(input_rounded_style)
                 .on_input(move |v| EmitirMessage::LineaCantidadChanged(idx, v))
                 .width(Length::Fixed(70.0)),
             text_input("0.00", &linea.precio_unitario)
+                .style(input_rounded_style)
                 .on_input(move |v| EmitirMessage::LineaPrecioChanged(idx, v))
                 .width(Length::Fixed(90.0)),
             text_input("0.00", &linea.descuento)
+                .style(input_rounded_style)
                 .on_input(move |v| EmitirMessage::LineaDescuentoChanged(idx, v))
                 .width(Length::Fixed(75.0)),
             pick_list(
@@ -503,12 +558,14 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 Some(OpcionTarifaIva(linea.tarifa_iva)),
                 move |t| EmitirMessage::LineaTarifaChanged(idx, t),
             )
+            .style(pick_rounded_style)
             .width(Length::Fixed(115.0)),
             text(format!("${:.2}", base_linea))
                 .size(14)
                 .width(Length::Fixed(85.0)),
-            button(text("X").size(12))
-                .style(button::danger)
+            button(text("×").size(15))
+                .padding([5, 10])
+                .style(danger_soft_btn_style)
                 .on_press(EmitirMessage::EliminarLinea(idx))
                 .width(Length::Fixed(34.0)),
         ]
@@ -521,17 +578,18 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     let detalles_card = container(
         column![
             row![
-                text("2. Detalles de la Factura").size(16),
+                section_title("2", "Detalles de la Factura"),
                 space::horizontal(),
                 combo_box(
                     &state.productos_combo,
-                    "Agregar desde catálogo de productos...",
+                    "Buscar producto en catálogo para añadir...",
                     state.producto_seleccionado.as_ref(),
                     EmitirMessage::SeleccionarProductoCombo,
                 )
                 .width(Length::Fixed(340.0)),
                 button(text("+ Línea manual").size(13))
-                    .style(button::secondary)
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
                     .on_press(EmitirMessage::AgregarLineaVacia),
             ]
             .spacing(10)
@@ -540,64 +598,84 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
         ]
         .spacing(12),
     )
-    .padding(16)
+    .padding(18)
     .style(card_style)
     .width(Length::Fill);
 
-    // 3. Pago, opciones y Totales
+    // 3. Pago y Totales
     let opciones_pago = container(
         column![
-            text("3. Emisión y Forma de Pago").size(16),
+            section_title("3", "Emisión y Forma de Pago"),
             row![
-                text("Estab.").size(13),
-                text_input("001", &state.establecimiento)
-                    .on_input(EmitirMessage::EstablecimientoChanged)
-                    .width(Length::Fixed(58.0)),
-                text("Pto. Emi.").size(13),
-                text_input("001", &state.punto_emision)
-                    .on_input(EmitirMessage::PuntoEmisionChanged)
-                    .width(Length::Fixed(58.0)),
-                text("Plazo (días)").size(13),
-                text_input("0", &state.plazo_dias)
-                    .on_input(EmitirMessage::PlazoDiasChanged)
-                    .width(Length::Fixed(60.0)),
+                column![
+                    text("Estab.").size(11).color(color_texto_suave()),
+                    text_input("001", &state.establecimiento)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::EstablecimientoChanged)
+                        .width(Length::Fixed(64.0)),
+                ]
+                .spacing(4),
+                column![
+                    text("Pto. Emi.").size(11).color(color_texto_suave()),
+                    text_input("001", &state.punto_emision)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::PuntoEmisionChanged)
+                        .width(Length::Fixed(64.0)),
+                ]
+                .spacing(4),
+                column![
+                    text("Plazo (días)").size(11).color(color_texto_suave()),
+                    text_input("0", &state.plazo_dias)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::PlazoDiasChanged)
+                        .width(Length::Fixed(80.0)),
+                ]
+                .spacing(4),
+                column![
+                    text("Algoritmo de firma").size(11).color(color_texto_suave()),
+                    pick_list(
+                        OpcionAlgoritmo::TODOS,
+                        Some(OpcionAlgoritmo(state.algoritmo_firma)),
+                        EmitirMessage::AlgoritmoChanged,
+                    )
+                    .style(pick_rounded_style)
+                    .width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            row![
+            .spacing(10),
+            column![
+                text("Forma de pago SRI").size(11).color(color_texto_suave()),
                 pick_list(
                     OpcionFormaPago::TODAS.to_vec(),
                     Some(state.forma_pago.clone()),
                     EmitirMessage::FormaPagoChanged,
                 )
+                .style(pick_rounded_style)
                 .width(Length::Fill),
-                pick_list(
-                    OpcionAlgoritmo::TODOS,
-                    Some(OpcionAlgoritmo(state.algoritmo_firma)),
-                    EmitirMessage::AlgoritmoChanged,
-                )
-                .width(Length::Fixed(210.0)),
             ]
-            .spacing(10),
+            .spacing(4),
             checkbox(state.enviar_correo)
                 .label("Enviar XML autorizado + RIDE PDF por correo automáticamente")
                 .on_toggle(EmitirMessage::EnviarCorreoToggled),
         ]
-        .spacing(10),
+        .spacing(12),
     )
-    .padding(16)
+    .padding(18)
     .style(card_style)
     .width(Length::FillPortion(3));
 
     let mut emitir_btn = button(
         text(if state.emitiendo {
-            "Emitiendo y autorizando en SRI..."
+            "Firmando y autorizando en SRI..."
         } else {
             "Emitir Factura (Ctrl+Enter)"
         })
         .size(15),
     )
-    .style(button::primary)
+    .padding([11, 16])
+    .style(primary_btn_style)
     .width(Length::Fill);
     if !state.emitiendo {
         emitir_btn = emitir_btn.on_press(EmitirMessage::EmitirFactura);
@@ -605,26 +683,40 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
 
     let totales_card = container(
         column![
-            row![text("Subtotal sin impuestos:"), space::horizontal(), text(format!("${:.2}", subtotal))],
-            row![text("Descuento:"), space::horizontal(), text(format!("${:.2}", descuento))],
-            row![text("IVA:"), space::horizontal(), text(format!("${:.2}", iva))],
+            text("Resumen Financiero").size(14).color(color_primario()),
+            row![
+                text("Subtotal sin impuestos").size(13).color(color_texto_suave()),
+                space::horizontal(),
+                text(format!("${:.2}", subtotal)).size(14)
+            ],
+            row![
+                text("Total descuento").size(13).color(color_texto_suave()),
+                space::horizontal(),
+                text(format!("${:.2}", descuento)).size(14)
+            ],
+            row![
+                text("IVA").size(13).color(color_texto_suave()),
+                space::horizontal(),
+                text(format!("${:.2}", iva)).size(14)
+            ],
             rule::horizontal(1),
             row![
-                text("TOTAL:").size(18),
+                text("TOTAL A PAGAR").size(15),
                 space::horizontal(),
-                text(format!("${:.2}", total)).size(20).color(color_exito()),
+                text(format!("${:.2}", total)).size(24).color(color_exito()),
             ]
             .align_y(Alignment::Center),
             emitir_btn,
             button(text("Limpiar formulario").size(13))
-                .style(button::secondary)
+                .padding([8, 12])
+                .style(secondary_btn_style)
                 .on_press(EmitirMessage::LimpiarFormulario)
                 .width(Length::Fill),
         ]
-        .spacing(8),
+        .spacing(9),
     )
-    .padding(16)
-    .style(soft_panel_style)
+    .padding(18)
+    .style(totals_hero_style)
     .width(Length::FillPortion(2));
 
     let mut cuerpo = column![
@@ -636,9 +728,9 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
 
     if let Some(err) = &state.error_validacion {
         cuerpo = cuerpo.push(
-            container(text(err).color(color_error()).size(14))
+            container(text(err).size(13))
                 .padding(12)
-                .style(card_style)
+                .style(alert_error_style)
                 .width(Length::Fill),
         );
     }
@@ -646,26 +738,30 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     if let Some(res) = &state.ultimo_resultado {
         let mut msgs_col = column![
             row![
-                text(format!("Factura {}", res.numero_factura)).size(16),
-                container(text(res.estado.as_str()).size(12))
-                    .padding([3, 8])
+                text(format!("Comprobante {}", res.numero_factura)).size(16),
+                container(text(res.estado.as_str()).size(11))
+                    .padding([3, 10])
                     .style(badge_estado_style(res.estado)),
                 space::horizontal(),
                 button(text("Copiar Clave").size(12))
-                    .style(button::secondary)
+                    .padding([6, 12])
+                    .style(secondary_btn_style)
                     .on_press(EmitirMessage::CopiarClaveResultado(res.clave_acceso.clone())),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            text(format!("Clave de acceso: {}", res.clave_acceso)).size(12),
+            text(format!("Clave de acceso: {}", res.clave_acceso))
+                .size(12)
+                .color(color_texto_suave()),
         ]
-        .spacing(6);
+        .spacing(8);
 
         if let Some(pdf_path) = &res.ride_pdf_path {
             msgs_col = msgs_col.push(
                 row![
                     button(text("Abrir RIDE PDF").size(13))
-                        .style(button::primary)
+                        .padding([7, 14])
+                        .style(primary_btn_style)
                         .on_press(EmitirMessage::AbrirRideResultado(pdf_path.clone())),
                     text(if res.correo_enviado {
                         "Correo enviado al cliente."
@@ -690,10 +786,16 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             msgs_col = msgs_col.push(text(m).size(12).color(color));
         }
 
+        let box_style = if res.estado == EstadoFactura::Autorizado {
+            alert_success_style
+        } else {
+            card_style
+        };
+
         cuerpo = cuerpo.push(
             container(msgs_col)
-                .padding(14)
-                .style(card_style)
+                .padding(16)
+                .style(box_style)
                 .width(Length::Fill),
         );
     }

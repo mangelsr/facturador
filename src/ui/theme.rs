@@ -1,16 +1,40 @@
-//! Paleta visual, estilos compartidos y opciones tipadas para pick_list / combo_box.
+//! Sistema de diseño, paleta personalizada y estilos reutilizables para Iced 0.14.
 
 use std::fmt;
 
-use iced::widget::container;
-use iced::{Border, Color, Shadow, Theme};
+use iced::theme::Palette;
+use iced::widget::{button, container, pick_list, text_input};
+use iced::{Border, Color, Shadow, Theme, Vector};
 
 use crate::domain::{Ambiente, TarifaIva, TipoIdentificacion};
 use crate::sri::firma::AlgoritmoFirma;
 use crate::storage::models::{Cliente, EstadoFactura, Producto};
 
+/// Tema global de la aplicación con paleta corporativa limpia.
+pub fn app_theme() -> Theme {
+    Theme::custom(
+        "Facturador SRI".to_string(),
+        Palette {
+            background: Color::from_rgb8(243, 245, 249),
+            text: Color::from_rgb8(15, 23, 42),
+            primary: Color::from_rgb8(29, 78, 216),
+            success: Color::from_rgb8(21, 128, 61),
+            warning: Color::from_rgb8(217, 119, 6),
+            danger: Color::from_rgb8(220, 38, 38),
+        },
+    )
+}
+
 pub fn color_primario() -> Color {
-    Color::from_rgb8(24, 78, 148)
+    Color::from_rgb8(29, 78, 216)
+}
+
+pub fn color_texto_suave() -> Color {
+    Color::from_rgb8(100, 116, 139)
+}
+
+pub fn color_texto_oscuro() -> Color {
+    Color::from_rgb8(15, 23, 42)
 }
 
 pub fn color_exito() -> Color {
@@ -25,24 +49,107 @@ pub fn color_error() -> Color {
     Color::from_rgb8(185, 28, 28)
 }
 
-pub fn card_style(_theme: &Theme) -> container::Style {
+pub fn color_blanco() -> Color {
+    Color::WHITE
+}
+
+pub fn sidebar_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Color::from_rgb8(255, 255, 255).into()),
+        background: Some(Color::from_rgb8(15, 23, 42).into()),
+        text_color: Some(Color::from_rgb8(241, 245, 249)),
+        ..Default::default()
+    }
+}
+
+pub fn sidebar_emisor_box_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(30, 41, 59).into()),
+        text_color: Some(Color::from_rgb8(226, 232, 240)),
         border: Border {
-            color: Color::from_rgb8(218, 224, 232),
+            color: Color::from_rgb8(51, 65, 85),
             width: 1.0,
             radius: 8.0.into(),
         },
-        shadow: Shadow::default(),
+        ..Default::default()
+    }
+}
+
+pub fn topbar_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::WHITE.into()),
+        border: Border {
+            color: Color::from_rgb8(226, 232, 240),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn footer_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(248, 250, 252).into()),
+        text_color: Some(Color::from_rgb8(71, 85, 105)),
+        border: Border {
+            color: Color::from_rgb8(226, 232, 240),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::WHITE.into()),
+        border: Border {
+            color: Color::from_rgb8(226, 232, 240),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(15, 23, 42, 0.05),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 10.0,
+        },
         ..Default::default()
     }
 }
 
 pub fn soft_panel_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Color::from_rgb8(244, 247, 251).into()),
+        background: Some(Color::from_rgb8(248, 250, 252).into()),
         border: Border {
-            color: Color::from_rgb8(218, 224, 232),
+            color: Color::from_rgb8(226, 232, 240),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn totals_hero_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(239, 246, 255).into()),
+        border: Border {
+            color: Color::from_rgb8(191, 219, 254),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(29, 78, 216, 0.06),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 10.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn table_header_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(241, 245, 249).into()),
+        border: Border {
+            color: Color::from_rgb8(226, 232, 240),
             width: 1.0,
             radius: 6.0.into(),
         },
@@ -50,13 +157,40 @@ pub fn soft_panel_style(_theme: &Theme) -> container::Style {
     }
 }
 
-pub fn header_bar_style(_theme: &Theme) -> container::Style {
+pub fn step_badge_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Color::from_rgb8(248, 250, 252).into()),
+        background: Some(Color::from_rgb8(219, 234, 254).into()),
+        text_color: Some(Color::from_rgb8(29, 78, 216)),
         border: Border {
-            color: Color::from_rgb8(220, 225, 233),
+            color: Color::from_rgb8(191, 219, 254),
             width: 1.0,
-            radius: 0.0.into(),
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn alert_error_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(254, 242, 242).into()),
+        text_color: Some(Color::from_rgb8(153, 27, 27)),
+        border: Border {
+            color: Color::from_rgb8(252, 165, 165),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn alert_success_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(240, 253, 244).into()),
+        text_color: Some(Color::from_rgb8(22, 101, 52)),
+        border: Border {
+            color: Color::from_rgb8(134, 239, 172),
+            width: 1.0,
+            radius: 8.0.into(),
         },
         ..Default::default()
     }
@@ -70,7 +204,7 @@ pub fn banner_ambiente_style(ambiente: Ambiente) -> impl Fn(&Theme) -> container
             border: Border {
                 color: Color::from_rgb8(245, 158, 11),
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: 8.0.into(),
             },
             ..Default::default()
         },
@@ -80,7 +214,7 @@ pub fn banner_ambiente_style(ambiente: Ambiente) -> impl Fn(&Theme) -> container
             border: Border {
                 color: Color::from_rgb8(34, 197, 94),
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: 8.0.into(),
             },
             ..Default::default()
         },
@@ -117,11 +251,161 @@ pub fn badge_estado_style(estado: EstadoFactura) -> impl Fn(&Theme) -> container
             border: Border {
                 color: border,
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: 12.0.into(),
             },
             ..Default::default()
         }
     }
+}
+
+pub fn sidebar_nav_button_style(activo: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let (bg, text_color, border_color) = if activo {
+            (
+                Color::from_rgb8(37, 99, 235),
+                Color::WHITE,
+                Color::from_rgb8(59, 130, 246),
+            )
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => (
+                    Color::from_rgb8(30, 41, 59),
+                    Color::WHITE,
+                    Color::from_rgb8(51, 65, 85),
+                ),
+                _ => (
+                    Color::TRANSPARENT,
+                    Color::from_rgb8(203, 213, 225),
+                    Color::TRANSPARENT,
+                ),
+            }
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: if activo { 1.0 } else { 0.0 },
+                radius: 8.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+pub fn primary_btn_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Active => Color::from_rgb8(29, 78, 216),
+        button::Status::Hovered => Color::from_rgb8(37, 99, 235),
+        button::Status::Pressed => Color::from_rgb8(30, 64, 175),
+        button::Status::Disabled => Color::from_rgb8(148, 163, 184),
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: Color::WHITE,
+        border: Border {
+            color: bg,
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(29, 78, 216, 0.16),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 4.0,
+        },
+        snap: true,
+    }
+}
+
+pub fn secondary_btn_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let (bg, border) = match status {
+        button::Status::Active => (Color::WHITE, Color::from_rgb8(203, 213, 225)),
+        button::Status::Hovered => (
+            Color::from_rgb8(241, 245, 249),
+            Color::from_rgb8(148, 163, 184),
+        ),
+        button::Status::Pressed => (
+            Color::from_rgb8(226, 232, 240),
+            Color::from_rgb8(148, 163, 184),
+        ),
+        button::Status::Disabled => (
+            Color::from_rgb8(248, 250, 252),
+            Color::from_rgb8(226, 232, 240),
+        ),
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: Color::from_rgb8(30, 41, 59),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+pub fn danger_soft_btn_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let (bg, fg, border) = match status {
+        button::Status::Hovered | button::Status::Pressed => (
+            Color::from_rgb8(220, 38, 38),
+            Color::WHITE,
+            Color::from_rgb8(220, 38, 38),
+        ),
+        _ => (
+            Color::from_rgb8(254, 242, 242),
+            Color::from_rgb8(185, 28, 28),
+            Color::from_rgb8(254, 202, 202),
+        ),
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: fg,
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+pub fn input_rounded_style(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let mut base = text_input::default(theme, status);
+    let border_color = match status {
+        text_input::Status::Focused { .. } => Color::from_rgb8(37, 99, 235),
+        text_input::Status::Hovered => Color::from_rgb8(148, 163, 184),
+        _ => Color::from_rgb8(203, 213, 225),
+    };
+    base.background = Color::from_rgb8(255, 255, 255).into();
+    base.placeholder = Color::from_rgb8(148, 163, 184);
+    base.border = Border {
+        color: border_color,
+        width: match status {
+            text_input::Status::Focused { .. } => 1.5,
+            _ => 1.0,
+        },
+        radius: 7.0.into(),
+    };
+    base
+}
+
+pub fn pick_rounded_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let mut base = pick_list::default(theme, status);
+    base.background = Color::WHITE.into();
+    base.border = Border {
+        color: match status {
+            pick_list::Status::Opened { .. } => Color::from_rgb8(37, 99, 235),
+            pick_list::Status::Hovered => Color::from_rgb8(148, 163, 184),
+            _ => Color::from_rgb8(203, 213, 225),
+        },
+        width: 1.0,
+        radius: 7.0.into(),
+    };
+    base
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

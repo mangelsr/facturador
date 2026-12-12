@@ -1,4 +1,4 @@
-//! Coordinador raíz de la interfaz gráfica Iced.
+//! Coordinador raíz de la interfaz gráfica Iced con barra lateral y área de trabajo.
 
 pub mod catalogos;
 pub mod config;
@@ -24,11 +24,16 @@ use crate::ride::abrir_pdf_en_visor;
 use crate::storage::SqliteStorage;
 use crate::storage::models::{Cliente, FiltroFacturas, Producto};
 use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD, SECRETO_SMTP_PASSWORD};
-use crate::ui::catalogos::{CatalogosMessage, CatalogosState, update_catalogos_local, view_catalogos};
+use crate::ui::catalogos::{
+    CatalogosMessage, CatalogosState, update_catalogos_local, view_catalogos,
+};
 use crate::ui::config::{ConfigMessage, ConfigState, update_config_local, view_config};
 use crate::ui::emitir::{EmitirMessage, EmitirState, update_emitir, view_emitir};
 use crate::ui::historial::{HistorialMessage, HistorialState, view_historial};
-use crate::ui::theme::{banner_ambiente_style, header_bar_style};
+use crate::ui::theme::{
+    banner_ambiente_style, color_blanco, color_texto_suave, footer_style,
+    sidebar_emisor_box_style, sidebar_nav_button_style, sidebar_style, topbar_style,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vista {
@@ -130,7 +135,7 @@ impl FacturadorApp {
         let estado_global = if vista_inicial == Vista::Configuracion {
             "Configura los datos de tu RUC y certificado .p12 para comenzar a emitir.".to_string()
         } else {
-            format!("Listo. Base SQLite en {}", db.rutas.db_path().display())
+            format!("Listo • Base SQLite: {}", db.rutas.db_path().display())
         };
 
         (
@@ -280,9 +285,18 @@ impl FacturadorApp {
                             tipo_identificacion: tipo,
                             identificacion: cols[1].trim().to_string(),
                             razon_social: cols[2].trim().to_string(),
-                            direccion: cols.get(3).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                            telefono: cols.get(4).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                            correo: cols.get(5).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                            direccion: cols
+                                .get(3)
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                            telefono: cols
+                                .get(4)
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                            correo: cols
+                                .get(5)
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
                         };
                         if self.db.guardar_cliente(&cli).is_ok() {
                             count += 1;
@@ -418,8 +432,10 @@ impl FacturadorApp {
                     Ok((reg, detalles, dir, correo)) => {
                         self.emitir.cargar_desde_duplicado(&reg, detalles, dir, correo);
                         self.vista_actual = Vista::Emitir;
-                        self.estado_global =
-                            format!("Factura {}-{}-{} duplicada como borrador.", reg.establecimiento, reg.punto_emision, reg.secuencial);
+                        self.estado_global = format!(
+                            "Factura {}-{}-{} duplicada como borrador.",
+                            reg.establecimiento, reg.punto_emision, reg.secuencial
+                        );
                     }
                     Err(e) => self.estado_global = format!("Error al duplicar: {e}"),
                 }
@@ -479,7 +495,9 @@ impl FacturadorApp {
                 }
             }
             CatalogosMessage::ExportarClientesCsv => {
-                let mut csv = String::from("tipo_id,identificacion,razon_social,direccion,telefono,correo\n");
+                let mut csv = String::from(
+                    "tipo_id,identificacion,razon_social,direccion,telefono,correo\n",
+                );
                 for c in &self.catalogos.clientes {
                     csv.push_str(&format!(
                         "{},{},{},{},{},{}\n",
@@ -523,7 +541,8 @@ impl FacturadorApp {
                 );
             }
             CatalogosMessage::ExportarProductosCsv => {
-                let mut csv = String::from("codigo_principal,descripcion,precio_unitario,tarifa_iva\n");
+                let mut csv =
+                    String::from("codigo_principal,descripcion,precio_unitario,tarifa_iva\n");
                 for p in &self.catalogos.productos {
                     csv.push_str(&format!(
                         "{},{},{},{}\n",
@@ -597,7 +616,8 @@ impl FacturadorApp {
             }
             ConfigMessage::VerificarYGuardarP12 => {
                 if self.config.p12_path.trim().is_empty() {
-                    self.config.mensaje_error = Some("Selecciona primero el archivo .p12.".to_string());
+                    self.config.mensaje_error =
+                        Some("Selecciona primero el archivo .p12.".to_string());
                     return Task::none();
                 }
                 match inspeccionar_p12(self.config.p12_path.trim(), &self.config.p12_password) {
@@ -608,9 +628,11 @@ impl FacturadorApp {
                             .unwrap_or(false);
                         self.config.info_certificado = Some(info);
                         self.config.mensaje_ok = Some(if persisted {
-                            "Certificado verificado y clave guardada en el keyring del sistema.".to_string()
+                            "Certificado verificado y clave guardada en el keyring del sistema."
+                                .to_string()
                         } else {
-                            "Certificado verificado (clave guardada en memoria para esta sesión).".to_string()
+                            "Certificado verificado (clave guardada en memoria para esta sesión)."
+                                .to_string()
                         });
                     }
                     Err(e) => {
@@ -624,10 +646,16 @@ impl FacturadorApp {
                 Ok(emisor) => {
                     let estab = self.config.establecimiento.trim().to_string();
                     let pto = self.config.punto_emision.trim().to_string();
-                    let seq = self.config.siguiente_secuencial.trim().parse::<u32>().unwrap_or(1);
+                    let seq = self
+                        .config
+                        .siguiente_secuencial
+                        .trim()
+                        .parse::<u32>()
+                        .unwrap_or(1);
                     if estab.len() != 3 || pto.len() != 3 {
-                        self.config.mensaje_error =
-                            Some("Establecimiento y punto de emisión deben tener 3 dígitos.".to_string());
+                        self.config.mensaje_error = Some(
+                            "Establecimiento y punto de emisión deben tener 3 dígitos.".to_string(),
+                        );
                         return Task::none();
                     }
                     if let Err(e) = self.db.guardar_emisor(&emisor) {
@@ -638,7 +666,8 @@ impl FacturadorApp {
                         self.ambiente_activo = emisor.ambiente;
                         self.emitir.establecimiento = estab;
                         self.emitir.punto_emision = pto;
-                        self.config.mensaje_ok = Some("Configuración del emisor guardada.".to_string());
+                        self.config.mensaje_ok =
+                            Some("Configuración del emisor guardada.".to_string());
                         self.estado_global = "Datos del emisor actualizados.".to_string();
                     }
                     Task::none()
@@ -670,7 +699,11 @@ impl FacturadorApp {
                     self.config.probando_smtp = true;
                     let pass = self.config.smtp_password.clone();
                     Task::perform(
-                        async move { probar_conexion_smtp(&smtp, &pass).await.map_err(|e| e.to_string()) },
+                        async move {
+                            probar_conexion_smtp(&smtp, &pass)
+                                .await
+                                .map_err(|e| e.to_string())
+                        },
                         Message::PruebaSmtpTerminada,
                     )
                 }
@@ -687,31 +720,115 @@ impl FacturadorApp {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let nav = row![
-            text("Facturador SRI").size(20),
-            space::horizontal().width(Length::Fixed(16.0)),
-            nav_btn("Emitir Factura", Vista::Emitir, self.vista_actual),
-            nav_btn("Historial", Vista::Historial, self.vista_actual),
-            nav_btn("Catálogos", Vista::Catalogos, self.vista_actual),
-            nav_btn("Configuración", Vista::Configuracion, self.vista_actual),
-            space::horizontal(),
-            container(
-                text(match self.ambiente_activo {
-                    Ambiente::Pruebas => "MODO PRUEBAS",
-                    Ambiente::Produccion => "PRODUCCIÓN",
-                })
-                .size(12)
+        let emisor_resumen = if self.config.ruc.trim().is_empty() {
+            "Sin configurar".to_string()
+        } else {
+            format!(
+                "{}\nRUC {}",
+                self.config.razon_social, self.config.ruc
             )
-            .padding([4, 10])
-            .style(banner_ambiente_style(self.ambiente_activo)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        };
 
-        let header = container(nav)
-            .padding([12, 20])
-            .style(header_bar_style)
-            .width(Length::Fill);
+        let sidebar = container(
+            column![
+                column![
+                    text("Facturador SRI").size(20).color(color_blanco()),
+                    text("Comprobantes Electrónicos v2.1.0")
+                        .size(11)
+                        .color(iced::Color::from_rgb8(148, 163, 184)),
+                ]
+                .spacing(3),
+                container(text(emisor_resumen).size(12))
+                    .padding(10)
+                    .style(sidebar_emisor_box_style)
+                    .width(Length::Fill),
+                column![
+                    nav_btn("Emitir Factura", None, Vista::Emitir, self.vista_actual),
+                    nav_btn(
+                        "Historial",
+                        Some(self.historial.facturas.len()),
+                        Vista::Historial,
+                        self.vista_actual
+                    ),
+                    nav_btn(
+                        "Catálogos",
+                        Some(self.catalogos.clientes.len() + self.catalogos.productos.len()),
+                        Vista::Catalogos,
+                        self.vista_actual
+                    ),
+                    nav_btn(
+                        "Configuración",
+                        None,
+                        Vista::Configuracion,
+                        self.vista_actual
+                    ),
+                ]
+                .spacing(6),
+                space::vertical(),
+                container(
+                    column![
+                        text("AMBIENTE ACTIVO").size(10),
+                        text(match self.ambiente_activo {
+                            Ambiente::Pruebas => "MODO PRUEBAS (celcer)",
+                            Ambiente::Produccion => "PRODUCCIÓN (cel)",
+                        })
+                        .size(12),
+                    ]
+                    .spacing(2),
+                )
+                .padding(10)
+                .style(banner_ambiente_style(self.ambiente_activo))
+                .width(Length::Fill),
+            ]
+            .spacing(16),
+        )
+        .padding(16)
+        .width(Length::Fixed(240.0))
+        .height(Length::Fill)
+        .style(sidebar_style);
+
+        let (titulo_pagina, subtitulo_pagina) = match self.vista_actual {
+            Vista::Emitir => (
+                "Emitir Factura Electrónica",
+                "Completa el comprador, añade líneas y firma con un clic (Ctrl+Enter).",
+            ),
+            Vista::Historial => (
+                "Historial de Comprobantes",
+                "Consulta estados, descarga RIDE PDF, reintenta autorizaciones o reenvía correos.",
+            ),
+            Vista::Catalogos => (
+                "Catálogos Locales",
+                "Administra tus clientes frecuentes y productos/servicios con soporte CSV.",
+            ),
+            Vista::Configuracion => (
+                "Configuración del Sistema",
+                "Datos del contribuyente, secuenciales, certificado .p12 y servidor SMTP.",
+            ),
+        };
+
+        let topbar = container(
+            row![
+                column![
+                    text(titulo_pagina).size(20),
+                    text(subtitulo_pagina).size(12).color(color_texto_suave()),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                container(
+                    text(format!(
+                        "Serie {}-{}",
+                        self.emitir.establecimiento, self.emitir.punto_emision
+                    ))
+                    .size(12),
+                )
+                .padding([5, 12])
+                .style(banner_ambiente_style(self.ambiente_activo)),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([14, 24])
+        .style(topbar_style)
+        .width(Length::Fill);
 
         let contenido: Element<'_, Message> = match self.vista_actual {
             Vista::Emitir => view_emitir(&self.emitir).map(Message::Emitir),
@@ -721,29 +838,50 @@ impl FacturadorApp {
         };
 
         let footer = container(text(&self.estado_global).size(12))
-            .padding([6, 20])
-            .style(header_bar_style)
+            .padding([7, 24])
+            .style(footer_style)
             .width(Length::Fill);
 
-        column![
-            header,
+        let workspace = column![
+            topbar,
             container(contenido)
-                .padding(18)
+                .padding([18, 24])
                 .width(Length::Fill)
                 .height(Length::Fill),
             footer,
         ]
-        .into()
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        row![sidebar, workspace]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 }
 
-fn nav_btn<'a>(label: &'a str, target: Vista, actual: Vista) -> Element<'a, Message> {
-    let btn = button(text(label).size(14));
-    if target == actual {
-        btn.style(button::primary)
-    } else {
-        btn.style(button::secondary)
-    }
-    .on_press(Message::CambiarVista(target))
-    .into()
+fn nav_btn<'a>(
+    label: &'a str,
+    badge: Option<usize>,
+    target: Vista,
+    actual: Vista,
+) -> Element<'a, Message> {
+    let activo = target == actual;
+    let contenido: Element<'a, Message> = match badge {
+        Some(n) => row![
+            text(label).size(14),
+            space::horizontal(),
+            text(n.to_string()).size(12),
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+        None => text(label).size(14).into(),
+    };
+
+    button(contenido)
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(sidebar_nav_button_style(activo))
+        .on_press(Message::CambiarVista(target))
+        .into()
 }

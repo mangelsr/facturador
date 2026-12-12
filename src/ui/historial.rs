@@ -1,4 +1,4 @@
-//! Vista de historial de facturas emitidas, filtros y acciones rápidas.
+//! Vista de historial de facturas emitidas, KPIs, filtros y acciones rápidas.
 
 use std::fmt;
 
@@ -6,9 +6,14 @@ use iced::widget::{
     button, column, container, pick_list, row, rule, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Element, Length};
+use rust_decimal::Decimal;
 
 use crate::storage::models::{EstadoFactura, FacturaRegistro};
-use crate::ui::theme::{badge_estado_style, card_style, color_error, color_exito};
+use crate::ui::theme::{
+    badge_estado_style, card_style, color_alerta, color_error, color_exito, color_primario,
+    color_texto_suave, input_rounded_style, pick_rounded_style, primary_btn_style,
+    secondary_btn_style,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpcionFiltroEstado {
@@ -85,13 +90,58 @@ impl Default for HistorialState {
     }
 }
 
+fn kpi_card<'a>(
+    titulo: &'a str,
+    valor: String,
+    color_valor: iced::Color,
+) -> Element<'a, HistorialMessage> {
+    container(
+        column![
+            text(titulo).size(11).color(color_texto_suave()),
+            text(valor).size(20).color(color_valor),
+        ]
+        .spacing(4),
+    )
+    .padding(14)
+    .style(card_style)
+    .width(Length::Fill)
+    .into()
+}
+
 pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMessage> {
+    let total_count = state.facturas.len();
+    let autorizadas = state
+        .facturas
+        .iter()
+        .filter(|f| f.estado == EstadoFactura::Autorizado)
+        .count();
+    let pendientes_o_error = total_count.saturating_sub(autorizadas);
+    let monto_autorizado: Decimal = state
+        .facturas
+        .iter()
+        .filter(|f| f.estado == EstadoFactura::Autorizado)
+        .map(|f| f.importe_total)
+        .sum();
+
+    let kpis = row![
+        kpi_card("Comprobantes", total_count.to_string(), color_primario()),
+        kpi_card("Autorizados", autorizadas.to_string(), color_exito()),
+        kpi_card("En espera / Error", pendientes_o_error.to_string(), color_alerta()),
+        kpi_card(
+            "Facturado Autorizado",
+            format!("${:.2}", monto_autorizado),
+            color_exito()
+        ),
+    ]
+    .spacing(12);
+
     let barra_filtros = container(
         row![
             text_input(
                 "Buscar por cliente, RUC/cédula, secuencial o clave de acceso...",
                 &state.filtro_texto
             )
+            .style(input_rounded_style)
             .on_input(HistorialMessage::FiltroTextoChanged)
             .width(Length::Fill),
             pick_list(
@@ -99,9 +149,11 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                 Some(state.filtro_estado),
                 HistorialMessage::FiltroEstadoChanged,
             )
-            .width(Length::Fixed(210.0)),
+            .style(pick_rounded_style)
+            .width(Length::Fixed(215.0)),
             button(text("Actualizar").size(13))
-                .style(button::secondary)
+                .padding([8, 14])
+                .style(secondary_btn_style)
                 .on_press(HistorialMessage::Refrescar),
         ]
         .spacing(10)
@@ -115,10 +167,18 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
 
     if state.facturas.is_empty() {
         lista = lista.push(
-            container(text("No se encontraron facturas registradas con los filtros actuales.").size(14))
-                .padding(24)
-                .style(card_style)
-                .width(Length::Fill),
+            container(
+                column![
+                    text("No hay facturas que coincidan con el filtro").size(15),
+                    text("Cuando emitas comprobantes aparecerán aquí con su estado SRI y RIDE PDF.")
+                        .size(12)
+                        .color(color_texto_suave()),
+                ]
+                .spacing(4),
+            )
+            .padding(28)
+            .style(card_style)
+            .width(Length::Fill),
         );
     } else {
         for fac in &state.facturas {
@@ -127,13 +187,16 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
 
             let mut acciones = row![
                 button(text("RIDE PDF").size(12))
-                    .style(button::primary)
+                    .padding([6, 11])
+                    .style(primary_btn_style)
                     .on_press(HistorialMessage::AbrirRide(fac.clave_acceso.clone())),
                 button(text("Copiar Clave").size(12))
-                    .style(button::secondary)
+                    .padding([6, 11])
+                    .style(secondary_btn_style)
                     .on_press(HistorialMessage::CopiarClave(fac.clave_acceso.clone())),
                 button(text("Duplicar").size(12))
-                    .style(button::secondary)
+                    .padding([6, 11])
+                    .style(secondary_btn_style)
                     .on_press(HistorialMessage::DuplicarFactura(fac.clave_acceso.clone())),
             ]
             .spacing(6);
@@ -142,8 +205,16 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                 fac.estado,
                 EstadoFactura::Recibida | EstadoFactura::Firmado | EstadoFactura::NoAutorizado
             ) {
-                let mut btn = button(text(if ocupada { "Consultando..." } else { "Reconsultar SRI" }).size(12))
-                    .style(button::secondary);
+                let mut btn = button(
+                    text(if ocupada {
+                        "Consultando..."
+                    } else {
+                        "Reconsultar SRI"
+                    })
+                    .size(12),
+                )
+                .padding([6, 11])
+                .style(secondary_btn_style);
                 if !ocupada {
                     btn = btn.on_press(HistorialMessage::ReconsultarSri(fac.clave_acceso.clone()));
                 }
@@ -156,10 +227,14 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                 } else {
                     "Enviar Correo"
                 };
-                let mut btn_mail = button(text(if ocupada { "Enviando..." } else { label_mail }).size(12))
-                    .style(button::secondary);
+                let mut btn_mail = button(
+                    text(if ocupada { "Enviando..." } else { label_mail }).size(12),
+                )
+                .padding([6, 11])
+                .style(secondary_btn_style);
                 if !ocupada {
-                    btn_mail = btn_mail.on_press(HistorialMessage::ReenviarCorreo(fac.clave_acceso.clone()));
+                    btn_mail =
+                        btn_mail.on_press(HistorialMessage::ReenviarCorreo(fac.clave_acceso.clone()));
                 }
                 acciones = acciones.push(btn_mail);
             }
@@ -167,21 +242,28 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
             let mut card_col = column![
                 row![
                     text(numero).size(15),
-                    text(fac.fecha_emision.format("%d/%m/%Y").to_string()).size(13),
-                    container(text(fac.estado.as_str()).size(11))
-                        .padding([2, 8])
-                        .style(badge_estado_style(fac.estado)),
-                    text(format!("{} ({})", fac.cliente_razon_social, fac.cliente_identificacion))
+                    text(fac.fecha_emision.format("%d/%m/%Y").to_string())
                         .size(13)
-                        .width(Length::Fill),
+                        .color(color_texto_suave()),
+                    container(text(fac.estado.as_str()).size(11))
+                        .padding([3, 10])
+                        .style(badge_estado_style(fac.estado)),
+                    text(format!(
+                        "{} • {}",
+                        fac.cliente_razon_social, fac.cliente_identificacion
+                    ))
+                    .size(13)
+                    .width(Length::Fill),
                     text(format!("${:.2}", fac.importe_total))
-                        .size(15)
+                        .size(16)
                         .color(color_exito()),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
                 row![
-                    text(format!("Clave: {}", fac.clave_acceso)).size(11),
+                    text(format!("Clave: {}", fac.clave_acceso))
+                        .size(11)
+                        .color(color_texto_suave()),
                     space::horizontal(),
                     acciones,
                 ]
@@ -193,7 +275,9 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                 card_col = card_col.push(rule::horizontal(1));
                 for m in &fac.mensajes_sri {
                     let msg_txt = match &m.informacion_adicional {
-                        Some(extra) => format!("[{} {}] {}: {}", m.tipo, m.identificador, m.mensaje, extra),
+                        Some(extra) => {
+                            format!("[{} {}] {}: {}", m.tipo, m.identificador, m.mensaje, extra)
+                        }
                         None => format!("[{} {}] {}", m.tipo, m.identificador, m.mensaje),
                     };
                     let col = if fac.estado == EstadoFactura::Autorizado {
@@ -207,7 +291,7 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
 
             lista = lista.push(
                 container(card_col)
-                    .padding(12)
+                    .padding(14)
                     .style(card_style)
                     .width(Length::Fill),
             );
@@ -215,6 +299,7 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
     }
 
     column![
+        kpis,
         barra_filtros,
         scrollable(lista).height(Length::Fill),
     ]
