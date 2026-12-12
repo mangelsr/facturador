@@ -137,6 +137,11 @@ impl FacturadorApp {
         if let Ok(Some(pass)) = secretos.obtener(SECRETO_SMTP_PASSWORD) {
             config.smtp_password = pass;
         }
+        config.log_path = db
+            .rutas
+            .log_path()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
 
         let mut emitir = EmitirState::nuevo(&clientes_combo, &productos_combo);
         emitir.recargar_puntos(&puntos);
@@ -886,6 +891,15 @@ impl FacturadorApp {
                     Task::none()
                 }
             },
+            ConfigMessage::CopiarRutaLog => {
+                if self.config.log_path.is_empty() {
+                    self.estado_global = "Ruta de log no disponible.".to_string();
+                    Task::none()
+                } else {
+                    self.estado_global = format!("Ruta de log copiada: {}", self.config.log_path);
+                    iced::clipboard::write(self.config.log_path.clone())
+                }
+            }
             otro => {
                 update_config_local(&mut self.config, otro);
                 Task::none()
@@ -1530,6 +1544,7 @@ mod tests {
         let _ = app.update(Message::Config(ConfigMessage::SmtpPortChanged("587".to_string())));
         let _ = app.update(Message::Config(ConfigMessage::GuardarSmtp));
         let _ = app.update(Message::Config(ConfigMessage::ProbarSmtp));
+        let _ = app.update(Message::Config(ConfigMessage::CopiarRutaLog));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

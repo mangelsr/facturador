@@ -1032,3 +1032,229 @@ fn exportar_todos_catalogos_csv_desde_sqlite() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reconstruccion_xml_fallback_sin_snapshot_para_los_tres_comprobantes() {
+    use crate::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
+    use crate::sri::xml::generar_xml_comprobante;
+
+    let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+    let emisor = emisor_demo(None);
+
+    let clave_fac = generar_clave_acceso(&DatosClaveAcceso {
+        fecha_emision: fecha,
+        codigo_documento: "01".to_string(),
+        ruc_emisor: emisor.ruc.clone(),
+        ambiente: Ambiente::Pruebas,
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: 10,
+        codigo_numerico: "11112222".to_string(),
+    })
+    .unwrap();
+    let fac_comp = ComprobanteBorrador::Factura(FacturaBorrador {
+        ambiente: Ambiente::Pruebas,
+        razon_social_emisor: emisor.razon_social.clone(),
+        nombre_comercial_emisor: None,
+        ruc_emisor: emisor.ruc.clone(),
+        clave_acceso: clave_fac.clone(),
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: "000000010".to_string(),
+        dir_matriz: emisor.dir_matriz.clone(),
+        dir_establecimiento: emisor.dir_establecimiento.clone(),
+        contribuyente_especial: None,
+        obligado_contabilidad: false,
+        contribuyente_rimpe: None,
+        agente_retencion: None,
+        fecha_emision: fecha,
+        tipo_identificacion_comprador: TipoIdentificacion::Cedula,
+        razon_social_comprador: "JUAN PEREZ".to_string(),
+        identificacion_comprador: "1710034065".to_string(),
+        direccion_comprador: Some("Quito".to_string()),
+        correo_comprador: Some("juan@ejemplo.ec".to_string()),
+        propina: Decimal::new(250, 2),
+        formas_pago: vec![FormaPago {
+            codigo: "19".to_string(),
+            total: Some(Decimal::new(11750, 2)),
+            plazo: 15,
+            unidad_tiempo: "dias".to_string(),
+        }],
+        detalles: vec![DetalleFactura {
+            codigo_principal: "P1".to_string(),
+            codigo_auxiliar: None,
+            descripcion: "Producto".to_string(),
+            cantidad: Decimal::ONE,
+            precio_unitario: Decimal::from(100),
+            descuento: Decimal::ZERO,
+            tarifa_iva: TarifaIva::Quince,
+        }],
+        info_adicional: vec![CampoAdicional {
+            nombre: "Orden".to_string(),
+            valor: "OC-7".to_string(),
+        }],
+    });
+    let xml_fac = generar_xml_comprobante(&fac_comp).unwrap();
+    let reg_fac = FacturaRegistro {
+        id: None,
+        tipo_comprobante: TipoComprobante::Factura,
+        clave_acceso: clave_fac,
+        ambiente: Ambiente::Pruebas,
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: "000000010".to_string(),
+        fecha_emision: fecha,
+        cliente_id: None,
+        cliente_identificacion: "1710034065".to_string(),
+        cliente_razon_social: "JUAN PEREZ".to_string(),
+        total_sin_impuestos: Decimal::from(100),
+        total_descuento: Decimal::ZERO,
+        total_iva: Decimal::from(15),
+        importe_total: Decimal::new(11750, 2),
+        estado: EstadoFactura::Autorizado,
+        numero_autorizacion: None,
+        fecha_autorizacion: None,
+        mensajes_sri: vec![],
+        xml_sin_firmar_path: None,
+        xml_firmado_path: None,
+        xml_autorizado_path: None,
+        ride_pdf_path: None,
+        correo_enviado: false,
+        snapshot_json: None,
+    };
+    match reconstruir_comprobante_desde_registro(&reg_fac, &xml_fac, &emisor).unwrap() {
+        ComprobanteBorrador::Factura(f) => {
+            assert_eq!(f.propina, Decimal::new(250, 2));
+            assert_eq!(f.formas_pago[0].codigo, "19");
+            assert_eq!(f.formas_pago[0].total, Some(Decimal::new(11750, 2)));
+            assert_eq!(f.info_adicional[0].valor, "OC-7");
+        }
+        _ => panic!("Se esperaba Factura"),
+    }
+
+    // Nota de Crédito sin snapshot_json
+    let clave_nc = generar_clave_acceso(&DatosClaveAcceso {
+        fecha_emision: fecha,
+        codigo_documento: "04".to_string(),
+        ruc_emisor: emisor.ruc.clone(),
+        ambiente: Ambiente::Pruebas,
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: 11,
+        codigo_numerico: "33334444".to_string(),
+    })
+    .unwrap();
+    let nc_comp = ComprobanteBorrador::NotaCredito(NotaCreditoBorrador {
+        ambiente: Ambiente::Pruebas,
+        razon_social_emisor: emisor.razon_social.clone(),
+        nombre_comercial_emisor: None,
+        ruc_emisor: emisor.ruc.clone(),
+        clave_acceso: clave_nc.clone(),
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: "000000011".to_string(),
+        dir_matriz: emisor.dir_matriz.clone(),
+        dir_establecimiento: emisor.dir_establecimiento.clone(),
+        contribuyente_especial: None,
+        obligado_contabilidad: false,
+        contribuyente_rimpe: None,
+        agente_retencion: None,
+        fecha_emision: fecha,
+        tipo_identificacion_comprador: TipoIdentificacion::Cedula,
+        razon_social_comprador: "JUAN PEREZ".to_string(),
+        identificacion_comprador: "1710034065".to_string(),
+        correo_comprador: Some("nc@ejemplo.ec".to_string()),
+        cod_doc_modificado: "01".to_string(),
+        num_doc_modificado: "001-001-000000001".to_string(),
+        fecha_emision_doc_sustento: fecha,
+        motivo: "Devolución total".to_string(),
+        detalles: vec![DetalleFactura {
+            codigo_principal: "NC1".to_string(),
+            codigo_auxiliar: None,
+            descripcion: "Ítem NC".to_string(),
+            cantidad: Decimal::ONE,
+            precio_unitario: Decimal::from(50),
+            descuento: Decimal::ZERO,
+            tarifa_iva: TarifaIva::Quince,
+        }],
+        info_adicional: vec![],
+    });
+    let xml_nc = generar_xml_comprobante(&nc_comp).unwrap();
+    let reg_nc = FacturaRegistro {
+        tipo_comprobante: TipoComprobante::NotaCredito,
+        clave_acceso: clave_nc,
+        ..reg_fac.clone()
+    };
+    match reconstruir_comprobante_desde_registro(&reg_nc, &xml_nc, &emisor).unwrap() {
+        ComprobanteBorrador::NotaCredito(nc) => {
+            assert_eq!(nc.num_doc_modificado, "001-001-000000001");
+            assert_eq!(nc.motivo, "Devolución total");
+            assert_eq!(nc.detalles.len(), 1);
+            assert_eq!(nc.correo_comprador.as_deref(), Some("nc@ejemplo.ec"));
+        }
+        _ => panic!("Se esperaba NotaCredito"),
+    }
+
+    // Retención sin snapshot_json
+    let clave_ret = generar_clave_acceso(&DatosClaveAcceso {
+        fecha_emision: fecha,
+        codigo_documento: "07".to_string(),
+        ruc_emisor: emisor.ruc.clone(),
+        ambiente: Ambiente::Pruebas,
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: 12,
+        codigo_numerico: "55556666".to_string(),
+    })
+    .unwrap();
+    let ret_comp = ComprobanteBorrador::Retencion(RetencionBorrador {
+        ambiente: Ambiente::Pruebas,
+        razon_social_emisor: emisor.razon_social.clone(),
+        nombre_comercial_emisor: None,
+        ruc_emisor: emisor.ruc.clone(),
+        clave_acceso: clave_ret.clone(),
+        establecimiento: "001".to_string(),
+        punto_emision: "001".to_string(),
+        secuencial: "000000012".to_string(),
+        dir_matriz: emisor.dir_matriz.clone(),
+        dir_establecimiento: emisor.dir_establecimiento.clone(),
+        contribuyente_especial: None,
+        obligado_contabilidad: false,
+        contribuyente_rimpe: None,
+        agente_retencion: None,
+        fecha_emision: fecha,
+        tipo_identificacion_sujeto: TipoIdentificacion::Ruc,
+        razon_social_sujeto: "PROVEEDOR S.A.".to_string(),
+        identificacion_sujeto: "1790016919001".to_string(),
+        correo_sujeto: Some("ret@ejemplo.ec".to_string()),
+        periodo_fiscal: "12/2026".to_string(),
+        impuestos: vec![ImpuestoRetencion {
+            codigo: "1".to_string(),
+            codigo_retencion: "303".to_string(),
+            base_imponible: Decimal::from(200),
+            porcentaje_retener: Decimal::from(10),
+            cod_doc_sustento: "01".to_string(),
+            num_doc_sustento: "001001000000088".to_string(),
+            fecha_emision_doc_sustento: fecha,
+        }],
+        info_adicional: vec![],
+    });
+    let xml_ret = generar_xml_comprobante(&ret_comp).unwrap();
+    let reg_ret = FacturaRegistro {
+        tipo_comprobante: TipoComprobante::Retencion,
+        clave_acceso: clave_ret,
+        cliente_identificacion: "1790016919001".to_string(),
+        cliente_razon_social: "PROVEEDOR S.A.".to_string(),
+        ..reg_fac
+    };
+    match reconstruir_comprobante_desde_registro(&reg_ret, &xml_ret, &emisor).unwrap() {
+        ComprobanteBorrador::Retencion(r) => {
+            assert_eq!(r.periodo_fiscal, "12/2026");
+            assert_eq!(r.impuestos.len(), 1);
+            assert_eq!(r.impuestos[0].codigo_retencion, "303");
+            assert_eq!(r.impuestos[0].num_doc_sustento, "001001000000088");
+            assert_eq!(r.correo_sujeto.as_deref(), Some("ret@ejemplo.ec"));
+        }
+        _ => panic!("Se esperaba Retencion"),
+    }
+}

@@ -39,7 +39,10 @@ pub use reconstruccion::{
 };
 
 #[cfg(test)]
-use crate::domain::{CampoAdicional, DetalleFactura, TarifaIva, TipoComprobante, TipoIdentificacion, ImpuestoRetencion};
+use crate::domain::{
+    CampoAdicional, DetalleFactura, FacturaBorrador, FormaPago, ImpuestoRetencion,
+    NotaCreditoBorrador, RetencionBorrador, TarifaIva, TipoComprobante, TipoIdentificacion,
+};
 #[cfg(test)]
 use crate::sri::firma::AlgoritmoFirma;
 #[cfg(test)]
@@ -48,8 +51,8 @@ use crate::storage::models::{Cliente, ConfigEmisor, EstadoFactura, FacturaRegist
 use emision::codigo_numerico_8_digitos;
 #[cfg(test)]
 use reconstruccion::{
-    leer_xml_registro, reconstruir_borrador_desde_xml, tarifa_from_codigo_porcentaje,
-    tipo_id_from_codigo,
+    leer_xml_registro, reconstruir_borrador_desde_xml, reconstruir_comprobante_desde_registro,
+    tarifa_from_codigo_porcentaje, tipo_id_from_codigo,
 };
 #[cfg(test)]
 use rust_decimal::Decimal;

@@ -51,6 +51,7 @@ pub enum ConfigMessage {
     SmtpTlsToggled(bool),
     GuardarSmtp,
     ProbarSmtp,
+    CopiarRutaLog,
 }
 
 pub struct ConfigState {
@@ -83,6 +84,7 @@ pub struct ConfigState {
     pub smtp_remitente_correo: String,
     pub smtp_usar_tls: bool,
     pub probando_smtp: bool,
+    pub log_path: String,
     pub mensaje_ok: Option<String>,
     pub mensaje_error: Option<String>,
 }
@@ -119,6 +121,7 @@ impl Default for ConfigState {
             smtp_remitente_correo: String::new(),
             smtp_usar_tls: true,
             probando_smtp: false,
+            log_path: String::new(),
             mensaje_ok: None,
             mensaje_error: None,
         }
@@ -251,7 +254,8 @@ pub fn update_config_local(state: &mut ConfigState, msg: ConfigMessage) {
         | ConfigMessage::VerificarYGuardarP12
         | ConfigMessage::GuardarEmisor
         | ConfigMessage::GuardarSmtp
-        | ConfigMessage::ProbarSmtp => {}
+        | ConfigMessage::ProbarSmtp
+        | ConfigMessage::CopiarRutaLog => {}
     }
 }
 
@@ -562,7 +566,33 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
     .style(card_style)
     .width(Length::Fill);
 
-    let mut root = column![banner, emisor_card, p12_card, smtp_card].spacing(14);
+    let diagnostico_card = container(
+        row![
+            column![
+                text("Diagnóstico y Logs").size(16),
+                text(if state.log_path.is_empty() {
+                    "Archivo de logs: (sin inicializar)".to_string()
+                } else {
+                    format!("Archivo de logs: {}", state.log_path)
+                })
+                .size(12)
+                .style(text_muted_style),
+            ]
+            .spacing(4),
+            space::horizontal(),
+            button(text("Copiar ruta de log").size(13))
+                .padding([8, 12])
+                .style(secondary_btn_style)
+                .on_press(ConfigMessage::CopiarRutaLog),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding(16)
+    .style(card_style)
+    .width(Length::Fill);
+
+    let mut root = column![banner, emisor_card, p12_card, smtp_card, diagnostico_card].spacing(14);
     if let Some(ok) = &state.mensaje_ok {
         root = root.push(
             container(text(ok).size(13))
@@ -663,6 +693,7 @@ mod tests {
             ConfigMessage::GuardarEmisor,
             ConfigMessage::GuardarSmtp,
             ConfigMessage::ProbarSmtp,
+            ConfigMessage::CopiarRutaLog,
         ] {
             update_config_local(&mut st2, msg);
         }
@@ -677,6 +708,7 @@ mod tests {
             valido_hasta: "2027".to_string(),
         });
         st.probando_smtp = true;
+        st.log_path = "/tmp/facturador.log".to_string();
         st.mensaje_ok = Some("OK".to_string());
         st.mensaje_error = Some("Err".to_string());
         let _ = view_config(&st);

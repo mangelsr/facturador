@@ -407,6 +407,40 @@ fn validar_precondiciones_comprobante(
     Ok(())
 }
 
+fn persistir_autorizado_y_ride(
+    db: &SqliteStorage,
+    emisor: &ConfigEmisor,
+    comp: &ComprobanteBorrador,
+    xml_auth: &str,
+    num_auth: Option<&str>,
+    fecha_auth: Option<&str>,
+) -> Result<PathBuf, AppError> {
+    let xml_auth_path = db.rutas.guardar_xml_autorizado(
+        comp.ambiente(),
+        comp.fecha_emision(),
+        comp.clave_acceso(),
+        xml_auth,
+    )?;
+    let logo_p = emisor.logo_path.as_deref().map(PathBuf::from);
+    let pdf_path = generar_y_guardar_ride_comprobante(
+        &db.rutas,
+        &DatosRideComprobante {
+            comprobante: comp,
+            numero_autorizacion: num_auth,
+            fecha_autorizacion: fecha_auth,
+            logo_path: logo_p.as_deref(),
+        },
+    )?;
+    let pdf_path_str = pdf_path.to_string_lossy().to_string();
+    db.actualizar_archivos_factura(
+        comp.clave_acceso(),
+        None,
+        Some(&xml_auth_path.to_string_lossy()),
+        Some(&pdf_path_str),
+    )?;
+    Ok(pdf_path)
+}
+
 async fn procesar_respuesta_emision_sri(
     db: Arc<SqliteStorage>,
     secretos: Option<Arc<AlmacenSecretos>>,
@@ -510,31 +544,15 @@ async fn procesar_respuesta_emision_sri(
             let (_, _, _, importe_total) = comp_files
                 .calcular_resumen_monetario()
                 .map_err(AppError::Validacion)?;
-            let xml_auth_path = db_files.rutas.guardar_xml_autorizado(
-                comp_files.ambiente(),
-                comp_files.fecha_emision(),
-                comp_files.clave_acceso(),
+            let pdf_path = persistir_autorizado_y_ride(
+                &db_files,
+                &emisor_files,
+                &comp_files,
                 &xml_auth_final,
+                num_auth_files.as_deref(),
+                fecha_auth_files.as_deref(),
             )?;
-
-            let logo_p = emisor_files.logo_path.as_deref().map(PathBuf::from);
-            let pdf_path = generar_y_guardar_ride_comprobante(
-                &db_files.rutas,
-                &DatosRideComprobante {
-                    comprobante: &comp_files,
-                    numero_autorizacion: num_auth_files.as_deref(),
-                    fecha_autorizacion: fecha_auth_files.as_deref(),
-                    logo_path: logo_p.as_deref(),
-                },
-            )?;
-
             let pdf_path_str = pdf_path.to_string_lossy().to_string();
-            db_files.actualizar_archivos_factura(
-                comp_files.clave_acceso(),
-                None,
-                Some(&xml_auth_path.to_string_lossy()),
-                Some(&pdf_path_str),
-            )?;
 
             let pdf_bytes = if enviar_por_correo {
                 Some(fs::read(&pdf_path).map_err(|e| AppError::Io(e.to_string()))?)
@@ -1009,32 +1027,29 @@ pub async fn reconsultar_autorizacion_factura_con_cliente(
                     .and_then(|p| fs::read_to_string(p).ok())
             });
             if let Some(xml_str) = xml_auth {
-                let xml_auth_path = db_save.rutas.guardar_xml_autorizado(
-                    reg_save.ambiente,
-                    reg_save.fecha_emision,
-                    &reg_save.clave_acceso,
-                    &xml_str,
-                )?;
-
                 if let Ok(comp) = reconstruir_comprobante_desde_registro(&reg_save, &xml_str, &emisor) {
-                    let logo_p = emisor.logo_path.as_deref().map(PathBuf::from);
-                    let pdf_path = generar_y_guardar_ride_comprobante(
-                        &db_save.rutas,
-                        &DatosRideComprobante {
-                            comprobante: &comp,
-                            numero_autorizacion: num_auth.as_deref(),
-                            fecha_autorizacion: fecha_auth.as_deref(),
-                            logo_path: logo_p.as_deref(),
-                        },
+                    let pdf_path = persistir_autorizado_y_ride(
+                        &db_save,
+                        &emisor,
+                        &comp,
+                        &xml_str,
+                        num_auth.as_deref(),
+                        fecha_auth.as_deref(),
                     )?;
-                    let pdf_s = pdf_path.to_string_lossy().to_string();
+                    ride_pdf_path = Some(pdf_path.to_string_lossy().to_string());
+                } else {
+                    let xml_auth_path = db_save.rutas.guardar_xml_autorizado(
+                        reg_save.ambiente,
+                        reg_save.fecha_emision,
+                        &reg_save.clave_acceso,
+                        &xml_str,
+                    )?;
                     db_save.actualizar_archivos_factura(
                         &reg_save.clave_acceso,
                         None,
                         Some(&xml_auth_path.to_string_lossy()),
-                        Some(&pdf_s),
+                        None,
                     )?;
-                    ride_pdf_path = Some(pdf_s);
                 }
             }
         }
