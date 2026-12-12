@@ -2,3 +2,4 @@
 
 pub mod domain;
 pub mod sri;
+pub mod storage;

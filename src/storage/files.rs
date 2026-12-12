@@ -1,0 +1,109 @@
+//! Organización en disco de base de datos, XMLs y PDFs RIDE por año/mes.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, NaiveDate};
+use directories::ProjectDirs;
+
+use crate::domain::Ambiente;
+use crate::storage::StorageError;
+
+/// Rutas locales de datos de la aplicación.
+#[derive(Debug, Clone)]
+pub struct RutasApp {
+    pub base_dir: PathBuf,
+}
+
+impl RutasApp {
+    /// Usa el directorio estándar de datos del usuario en el sistema operativo.
+    pub fn sistema() -> Result<Self, StorageError> {
+        let dirs = ProjectDirs::from("ec", "facturador", "facturador").ok_or_else(|| {
+            StorageError::Io("no se pudo determinar el directorio de datos del usuario".to_string())
+        })?;
+        let base_dir = dirs.data_local_dir().to_path_buf();
+        fs::create_dir_all(&base_dir).map_err(|e| StorageError::Io(e.to_string()))?;
+        Ok(Self { base_dir })
+    }
+
+    /// Crea una instancia apuntando a un directorio explícito (útil para pruebas o modo portable).
+    pub fn en_directorio(base_dir: impl Into<PathBuf>) -> Result<Self, StorageError> {
+        let base_dir = base_dir.into();
+        fs::create_dir_all(&base_dir).map_err(|e| StorageError::Io(e.to_string()))?;
+        Ok(Self { base_dir })
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.base_dir.join("facturador.sqlite3")
+    }
+
+    pub fn carpeta_comprobante(&self, ambiente: Ambiente, fecha: NaiveDate) -> PathBuf {
+        let amb = match ambiente {
+            Ambiente::Pruebas => "pruebas",
+            Ambiente::Produccion => "produccion",
+        };
+        self.base_dir
+            .join("comprobantes")
+            .join(amb)
+            .join(format!("{:04}", fecha.year()))
+            .join(format!("{:02}", fecha.month()))
+    }
+
+    fn guardar_archivo(&self, path: &Path, contenido: &[u8]) -> Result<PathBuf, StorageError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| StorageError::Io(e.to_string()))?;
+        }
+        fs::write(path, contenido).map_err(|e| StorageError::Io(e.to_string()))?;
+        Ok(path.to_path_buf())
+    }
+
+    pub fn guardar_xml_sin_firmar(
+        &self,
+        ambiente: Ambiente,
+        fecha: NaiveDate,
+        clave_acceso: &str,
+        xml: &str,
+    ) -> Result<PathBuf, StorageError> {
+        let path = self
+            .carpeta_comprobante(ambiente, fecha)
+            .join(format!("{clave_acceso}_sin_firmar.xml"));
+        self.guardar_archivo(&path, xml.as_bytes())
+    }
+
+    pub fn guardar_xml_firmado(
+        &self,
+        ambiente: Ambiente,
+        fecha: NaiveDate,
+        clave_acceso: &str,
+        xml: &str,
+    ) -> Result<PathBuf, StorageError> {
+        let path = self
+            .carpeta_comprobante(ambiente, fecha)
+            .join(format!("{clave_acceso}_firmado.xml"));
+        self.guardar_archivo(&path, xml.as_bytes())
+    }
+
+    pub fn guardar_xml_autorizado(
+        &self,
+        ambiente: Ambiente,
+        fecha: NaiveDate,
+        clave_acceso: &str,
+        xml: &str,
+    ) -> Result<PathBuf, StorageError> {
+        let path = self
+            .carpeta_comprobante(ambiente, fecha)
+            .join(format!("{clave_acceso}.xml"));
+        self.guardar_archivo(&path, xml.as_bytes())
+    }
+
+    pub fn ruta_ride_pdf(
+        &self,
+        ambiente: Ambiente,
+        fecha: NaiveDate,
+        clave_acceso: &str,
+    ) -> Result<PathBuf, StorageError> {
+        let dir = self.carpeta_comprobante(ambiente, fecha);
+        fs::create_dir_all(&dir).map_err(|e| StorageError::Io(e.to_string()))?;
+        Ok(dir.join(format!("{clave_acceso}.pdf")))
+    }
+}
