@@ -137,6 +137,32 @@ impl SqliteStorage {
     }
 
     // -------------------------------------------------------------------------
+    // Preferencias de aplicación
+    // -------------------------------------------------------------------------
+
+    pub fn obtener_preferencia(&self, clave: &str) -> Result<Option<String>, StorageError> {
+        let conn = self.conn()?;
+        let val = conn
+            .query_row(
+                "SELECT valor FROM preferencias WHERE clave = ?1",
+                params![clave],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn guardar_preferencia(&self, clave: &str, valor: &str) -> Result<(), StorageError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO preferencias (clave, valor) VALUES (?1, ?2)
+             ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
+            params![clave, valor],
+        )?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
     // Emisor y SMTP
     // -------------------------------------------------------------------------
 
@@ -804,7 +830,10 @@ mod tests {
         let rutas = RutasApp::en_directorio(&dir).unwrap();
         let db = SqliteStorage::abrir(rutas).unwrap();
 
-        // 1. Emisor y SMTP
+        // 1. Emisor, preferencias y SMTP
+        db.guardar_preferencia("tema_oscuro", "1").unwrap();
+        assert_eq!(db.obtener_preferencia("tema_oscuro").unwrap().as_deref(), Some("1"));
+
         let emisor = ConfigEmisor {
             ruc: "1790016919001".to_string(),
             razon_social: "EMPRESA PRUEBA S.A.".to_string(),

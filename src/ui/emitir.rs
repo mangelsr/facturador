@@ -18,9 +18,9 @@ use crate::storage::models::{Cliente, EstadoFactura, FacturaRegistro, Producto};
 use crate::ui::theme::{
     OpcionAlgoritmo, OpcionClienteCombo, OpcionFormaPago, OpcionProductoCombo, OpcionTarifaIva,
     OpcionTipoId, alert_error_style, alert_success_style, badge_estado_style, card_style,
-    color_error, color_exito, color_primario, color_texto_suave, input_rounded_style,
-    pick_rounded_style, primary_btn_style, secondary_btn_style, step_badge_style,
-    table_header_style, totals_hero_style, danger_soft_btn_style,
+    danger_soft_btn_style, input_rounded_style, pick_rounded_style, primary_btn_style,
+    secondary_btn_style, step_badge_style, table_header_style, text_danger_style,
+    text_muted_style, text_primary_style, text_success_style, totals_hero_style,
 };
 
 #[derive(Debug, Clone)]
@@ -436,10 +436,11 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 state.cliente_seleccionado.as_ref(),
                 EmitirMessage::SeleccionarClienteCombo,
             )
+            .input_style(input_rounded_style)
             .width(Length::Fill),
             row![
                 column![
-                    text("Tipo de identificación").size(11).color(color_texto_suave()),
+                    text("Tipo de identificación").size(11).style(text_muted_style),
                     pick_list(
                         OpcionTipoId::TODAS,
                         Some(OpcionTipoId(state.tipo_id)),
@@ -451,7 +452,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 .spacing(4)
                 .width(Length::Fixed(195.0)),
                 column![
-                    text("RUC / Cédula / Pasaporte").size(11).color(color_texto_suave()),
+                    text("RUC / Cédula / Pasaporte").size(11).style(text_muted_style),
                     text_input("9999999999999", &state.identificacion)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::IdentificacionChanged)
@@ -460,7 +461,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 .spacing(4)
                 .width(Length::Fixed(185.0)),
                 column![
-                    text("Razón Social / Nombres y Apellidos").size(11).color(color_texto_suave()),
+                    text("Razón Social / Nombres y Apellidos").size(11).style(text_muted_style),
                     text_input("CONSUMIDOR FINAL", &state.razon_social)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::RazonSocialChanged)
@@ -472,7 +473,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             .spacing(12),
             row![
                 column![
-                    text("Dirección (opcional)").size(11).color(color_texto_suave()),
+                    text("Dirección (opcional)").size(11).style(text_muted_style),
                     text_input("Dirección del comprador", &state.direccion)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::DireccionChanged)
@@ -481,7 +482,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 .spacing(4)
                 .width(Length::Fill),
                 column![
-                    text("Correo electrónico (para envío automático)").size(11).color(color_texto_suave()),
+                    text("Correo electrónico (para envío automático)").size(11).style(text_muted_style),
                     text_input("cliente@correo.com", &state.correo)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::CorreoChanged)
@@ -508,13 +509,13 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     // 2. Detalles
     let header_tabla = container(
         row![
-            text("CÓDIGO").size(11).color(color_texto_suave()).width(Length::Fixed(95.0)),
-            text("DESCRIPCIÓN").size(11).color(color_texto_suave()).width(Length::Fill),
-            text("CANT.").size(11).color(color_texto_suave()).width(Length::Fixed(70.0)),
-            text("P. UNIT.").size(11).color(color_texto_suave()).width(Length::Fixed(90.0)),
-            text("DESC.").size(11).color(color_texto_suave()).width(Length::Fixed(75.0)),
-            text("TARIFA").size(11).color(color_texto_suave()).width(Length::Fixed(115.0)),
-            text("SUBTOTAL").size(11).color(color_texto_suave()).width(Length::Fixed(85.0)),
+            text("CÓDIGO").size(11).style(text_muted_style).width(Length::Fixed(95.0)),
+            text("DESCRIPCIÓN").size(11).style(text_muted_style).width(Length::Fill),
+            text("CANT.").size(11).style(text_muted_style).width(Length::Fixed(70.0)),
+            text("P. UNIT.").size(11).style(text_muted_style).width(Length::Fixed(90.0)),
+            text("DESC.").size(11).style(text_muted_style).width(Length::Fixed(75.0)),
+            text("TARIFA").size(11).style(text_muted_style).width(Length::Fixed(115.0)),
+            text("SUBTOTAL").size(11).style(text_muted_style).width(Length::Fixed(85.0)),
             space::horizontal().width(Length::Fixed(34.0)),
         ]
         .spacing(8)
@@ -586,6 +587,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                     state.producto_seleccionado.as_ref(),
                     EmitirMessage::SeleccionarProductoCombo,
                 )
+                .input_style(input_rounded_style)
                 .width(Length::Fixed(340.0)),
                 button(text("+ Línea manual").size(13))
                     .padding([7, 12])
@@ -608,7 +610,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             section_title("3", "Emisión y Forma de Pago"),
             row![
                 column![
-                    text("Estab.").size(11).color(color_texto_suave()),
+                    text("Estab.").size(11).style(text_muted_style),
                     text_input("001", &state.establecimiento)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::EstablecimientoChanged)
@@ -616,7 +618,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 ]
                 .spacing(4),
                 column![
-                    text("Pto. Emi.").size(11).color(color_texto_suave()),
+                    text("Pto. Emi.").size(11).style(text_muted_style),
                     text_input("001", &state.punto_emision)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::PuntoEmisionChanged)
@@ -624,7 +626,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 ]
                 .spacing(4),
                 column![
-                    text("Plazo (días)").size(11).color(color_texto_suave()),
+                    text("Plazo (días)").size(11).style(text_muted_style),
                     text_input("0", &state.plazo_dias)
                         .style(input_rounded_style)
                         .on_input(EmitirMessage::PlazoDiasChanged)
@@ -632,7 +634,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
                 ]
                 .spacing(4),
                 column![
-                    text("Algoritmo de firma").size(11).color(color_texto_suave()),
+                    text("Algoritmo de firma").size(11).style(text_muted_style),
                     pick_list(
                         OpcionAlgoritmo::TODOS,
                         Some(OpcionAlgoritmo(state.algoritmo_firma)),
@@ -646,7 +648,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             ]
             .spacing(10),
             column![
-                text("Forma de pago SRI").size(11).color(color_texto_suave()),
+                text("Forma de pago SRI").size(11).style(text_muted_style),
                 pick_list(
                     OpcionFormaPago::TODAS.to_vec(),
                     Some(state.forma_pago.clone()),
@@ -683,19 +685,19 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
 
     let totales_card = container(
         column![
-            text("Resumen Financiero").size(14).color(color_primario()),
+            text("Resumen Financiero").size(14).style(text_primary_style),
             row![
-                text("Subtotal sin impuestos").size(13).color(color_texto_suave()),
+                text("Subtotal sin impuestos").size(13).style(text_muted_style),
                 space::horizontal(),
                 text(format!("${:.2}", subtotal)).size(14)
             ],
             row![
-                text("Total descuento").size(13).color(color_texto_suave()),
+                text("Total descuento").size(13).style(text_muted_style),
                 space::horizontal(),
                 text(format!("${:.2}", descuento)).size(14)
             ],
             row![
-                text("IVA").size(13).color(color_texto_suave()),
+                text("IVA").size(13).style(text_muted_style),
                 space::horizontal(),
                 text(format!("${:.2}", iva)).size(14)
             ],
@@ -703,7 +705,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             row![
                 text("TOTAL A PAGAR").size(15),
                 space::horizontal(),
-                text(format!("${:.2}", total)).size(24).color(color_exito()),
+                text(format!("${:.2}", total)).size(24).style(text_success_style),
             ]
             .align_y(Alignment::Center),
             emitir_btn,
@@ -752,7 +754,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             .align_y(Alignment::Center),
             text(format!("Clave de acceso: {}", res.clave_acceso))
                 .size(12)
-                .color(color_texto_suave()),
+                .style(text_muted_style),
         ]
         .spacing(8);
 
@@ -778,12 +780,12 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
         }
 
         for m in &res.mensajes {
-            let color = if res.estado == EstadoFactura::Autorizado {
-                color_exito()
+            let st = if res.estado == EstadoFactura::Autorizado {
+                text_success_style
             } else {
-                color_error()
+                text_danger_style
             };
-            msgs_col = msgs_col.push(text(m).size(12).color(color));
+            msgs_col = msgs_col.push(text(m).size(12).style(st));
         }
 
         let box_style = if res.estado == EstadoFactura::Autorizado {

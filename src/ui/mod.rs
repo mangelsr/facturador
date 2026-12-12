@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use iced::keyboard::{self, Key};
 use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Element, Length, Subscription, Task};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use rust_decimal::Decimal;
 
 use crate::app_service::{
@@ -31,8 +31,9 @@ use crate::ui::config::{ConfigMessage, ConfigState, update_config_local, view_co
 use crate::ui::emitir::{EmitirMessage, EmitirState, update_emitir, view_emitir};
 use crate::ui::historial::{HistorialMessage, HistorialState, view_historial};
 use crate::ui::theme::{
-    banner_ambiente_style, color_blanco, color_texto_suave, footer_style,
-    sidebar_emisor_box_style, sidebar_nav_button_style, sidebar_style, topbar_style,
+    app_theme, banner_ambiente_style, color_blanco, footer_style, sidebar_emisor_box_style,
+    sidebar_nav_button_style, sidebar_style, sidebar_theme_btn_style, text_muted_style,
+    topbar_style,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,7 @@ pub enum Vista {
 #[derive(Debug, Clone)]
 pub enum Message {
     CambiarVista(Vista),
+    AlternarTema,
     Emitir(EmitirMessage),
     Historial(HistorialMessage),
     Catalogos(CatalogosMessage),
@@ -66,6 +68,7 @@ pub struct FacturadorApp {
     secretos: Arc<AlmacenSecretos>,
     vista_actual: Vista,
     ambiente_activo: Ambiente,
+    modo_oscuro: bool,
     estado_global: String,
     emitir: EmitirState,
     historial: HistorialState,
@@ -132,6 +135,12 @@ impl FacturadorApp {
         let mut historial = HistorialState::default();
         historial.facturas = facturas;
 
+        let modo_oscuro = db
+            .obtener_preferencia("tema_oscuro")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
         let estado_global = if vista_inicial == Vista::Configuracion {
             "Configura los datos de tu RUC y certificado .p12 para comenzar a emitir.".to_string()
         } else {
@@ -144,6 +153,7 @@ impl FacturadorApp {
                 secretos,
                 vista_actual: vista_inicial,
                 ambiente_activo,
+                modo_oscuro,
                 estado_global,
                 emitir,
                 historial,
@@ -152,6 +162,10 @@ impl FacturadorApp {
             },
             Task::none(),
         )
+    }
+
+    pub fn theme(&self) -> Theme {
+        app_theme(self.modo_oscuro)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -189,17 +203,36 @@ impl FacturadorApp {
                 }
                 Task::none()
             }
+            Message::AlternarTema => {
+                self.modo_oscuro = !self.modo_oscuro;
+                let valor = if self.modo_oscuro { "1" } else { "0" };
+                let _ = self.db.guardar_preferencia("tema_oscuro", valor);
+                self.estado_global = if self.modo_oscuro {
+                    "Modo oscuro activado.".to_string()
+                } else {
+                    "Modo claro activado.".to_string()
+                };
+                Task::none()
+            }
             Message::AtajoTeclado(ev) => {
                 if let keyboard::Event::KeyPressed {
-                    key: Key::Named(keyboard::key::Named::Enter),
+                    key,
                     modifiers,
                     ..
                 } = ev
                     && modifiers.command()
-                    && self.vista_actual == Vista::Emitir
-                    && !self.emitir.emitiendo
                 {
-                    return self.update(Message::Emitir(EmitirMessage::EmitirFactura));
+                    if matches!(key, Key::Named(keyboard::key::Named::Enter))
+                        && self.vista_actual == Vista::Emitir
+                        && !self.emitir.emitiendo
+                    {
+                        return self.update(Message::Emitir(EmitirMessage::EmitirFactura));
+                    }
+                    if let Key::Character(c) = &key
+                        && c.eq_ignore_ascii_case("d")
+                    {
+                        return self.update(Message::AlternarTema);
+                    }
                 }
                 Task::none()
             }
@@ -765,6 +798,23 @@ impl FacturadorApp {
                 ]
                 .spacing(6),
                 space::vertical(),
+                button(
+                    row![
+                        text(if self.modo_oscuro {
+                            "Cambiar a Modo Claro"
+                        } else {
+                            "Cambiar a Modo Oscuro"
+                        })
+                        .size(12),
+                        space::horizontal(),
+                        text("Ctrl+D").size(10),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 12])
+                .width(Length::Fill)
+                .style(sidebar_theme_btn_style)
+                .on_press(Message::AlternarTema),
                 container(
                     column![
                         text("AMBIENTE ACTIVO").size(10),
@@ -780,7 +830,7 @@ impl FacturadorApp {
                 .style(banner_ambiente_style(self.ambiente_activo))
                 .width(Length::Fill),
             ]
-            .spacing(16),
+            .spacing(12),
         )
         .padding(16)
         .width(Length::Fixed(240.0))
@@ -810,7 +860,7 @@ impl FacturadorApp {
             row![
                 column![
                     text(titulo_pagina).size(20),
-                    text(subtitulo_pagina).size(12).color(color_texto_suave()),
+                    text(subtitulo_pagina).size(12).style(text_muted_style),
                 ]
                 .spacing(2),
                 space::horizontal(),

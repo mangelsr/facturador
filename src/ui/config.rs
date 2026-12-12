@@ -12,8 +12,8 @@ use crate::domain::identificacion::validar_ruc;
 use crate::storage::models::{ConfigEmisor, ConfigSmtp};
 use crate::ui::theme::{
     OpcionAmbiente, alert_error_style, alert_success_style, banner_ambiente_style, card_style,
-    color_texto_suave, input_rounded_style, pick_rounded_style, primary_btn_style,
-    secondary_btn_style,
+    input_rounded_style, pick_rounded_style, primary_btn_style, secondary_btn_style,
+    text_muted_style,
 };
 
 #[derive(Debug, Clone)]
@@ -268,7 +268,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
             text("Datos del Emisor y Secuencial").size(16),
             row![
                 column![
-                    text("RUC (13 dígitos)").size(11).color(color_texto_suave()),
+                    text("RUC (13 dígitos)").size(11).style(text_muted_style),
                     text_input("1790016919001", &state.ruc)
                         .style(input_rounded_style)
                         .on_input(ConfigMessage::RucChanged)
@@ -276,7 +276,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
                 ]
                 .spacing(4),
                 column![
-                    text("Razón Social").size(11).color(color_texto_suave()),
+                    text("Razón Social").size(11).style(text_muted_style),
                     text_input("Razón social registrada en el SRI", &state.razon_social)
                         .style(input_rounded_style)
                         .on_input(ConfigMessage::RazonSocialChanged)
@@ -285,7 +285,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
                 .spacing(4)
                 .width(Length::Fill),
                 column![
-                    text("Nombre Comercial (opcional)").size(11).color(color_texto_suave()),
+                    text("Nombre Comercial (opcional)").size(11).style(text_muted_style),
                     text_input("Nombre comercial", &state.nombre_comercial)
                         .style(input_rounded_style)
                         .on_input(ConfigMessage::NombreComercialChanged)
@@ -297,7 +297,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
             .spacing(10),
             row![
                 column![
-                    text("Dirección Matriz").size(11).color(color_texto_suave()),
+                    text("Dirección Matriz").size(11).style(text_muted_style),
                     text_input("Dirección matriz", &state.dir_matriz)
                         .style(input_rounded_style)
                         .on_input(ConfigMessage::DirMatrizChanged)
@@ -306,7 +306,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
                 .spacing(4)
                 .width(Length::Fill),
                 column![
-                    text("Dirección Establecimiento").size(11).color(color_texto_suave()),
+                    text("Dirección Establecimiento").size(11).style(text_muted_style),
                     text_input("Dirección establecimiento", &state.dir_establecimiento)
                         .style(input_rounded_style)
                         .on_input(ConfigMessage::DirEstabChanged)
@@ -359,7 +359,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
                     "Logo listo"
                 })
                 .size(12)
-                .color(color_texto_suave()),
+                .style(text_muted_style),
                 button(text("Elegir Logo").size(12))
                     .padding([7, 12])
                     .style(secondary_btn_style)

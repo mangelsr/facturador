@@ -12,9 +12,9 @@ use crate::domain::identificacion::validar_identificacion;
 use crate::domain::{TarifaIva, TipoIdentificacion};
 use crate::storage::models::{Cliente, Producto};
 use crate::ui::theme::{
-    OpcionTarifaIva, OpcionTipoId, alert_error_style, card_style, color_exito,
-    color_texto_suave, danger_soft_btn_style, input_rounded_style, pick_rounded_style,
-    primary_btn_style, secondary_btn_style,
+    OpcionTarifaIva, OpcionTipoId, alert_error_style, card_style, danger_soft_btn_style,
+    input_rounded_style, pick_rounded_style, primary_btn_style, secondary_btn_style,
+    text_muted_style, text_success_style,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,7 +343,7 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
                     text(c.razon_social.as_str()).size(13).width(Length::Fill),
                     text(c.correo.as_deref().unwrap_or("-"))
                         .size(12)
-                        .color(color_texto_suave())
+                        .style(text_muted_style)
                         .width(Length::Fixed(220.0)),
                     button(text("Editar").size(12))
                         .padding([5, 10])
@@ -451,11 +451,11 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
                     text(p.descripcion.as_str()).size(13).width(Length::Fill),
                     text(format!("${}", p.precio_unitario))
                         .size(13)
-                        .color(color_exito())
+                        .style(text_success_style)
                         .width(Length::Fixed(90.0)),
                     text(OpcionTarifaIva(p.tarifa_iva).to_string())
                         .size(12)
-                        .color(color_texto_suave())
+                        .style(text_muted_style)
                         .width(Length::Fixed(90.0)),
                     button(text("Editar").size(12))
                         .padding([5, 10])

@@ -105,6 +105,13 @@ CREATE INDEX IF NOT EXISTS idx_facturas_estado ON facturas(estado);
 CREATE INDEX IF NOT EXISTS idx_facturas_cliente_ident ON facturas(cliente_identificacion);
 "#;
 
+const MIGRACION_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS preferencias (
+    clave TEXT PRIMARY KEY,
+    valor TEXT NOT NULL
+);
+"#;
+
 /// Ejecuta todas las migraciones pendientes usando `PRAGMA user_version`.
 pub fn aplicar_migraciones(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
@@ -113,6 +120,10 @@ pub fn aplicar_migraciones(conn: &Connection) -> Result<(), rusqlite::Error> {
     if version_actual < 1 {
         conn.execute_batch(MIGRACION_V1)?;
         conn.execute_batch("PRAGMA user_version = 1;")?;
+    }
+    if version_actual < 2 {
+        conn.execute_batch(MIGRACION_V2)?;
+        conn.execute_batch("PRAGMA user_version = 2;")?;
     }
 
     Ok(())

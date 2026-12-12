@@ -10,9 +10,9 @@ use rust_decimal::Decimal;
 
 use crate::storage::models::{EstadoFactura, FacturaRegistro};
 use crate::ui::theme::{
-    badge_estado_style, card_style, color_alerta, color_error, color_exito, color_primario,
-    color_texto_suave, input_rounded_style, pick_rounded_style, primary_btn_style,
-    secondary_btn_style,
+    badge_estado_style, card_style, input_rounded_style, pick_rounded_style, primary_btn_style,
+    secondary_btn_style, text_danger_style, text_muted_style, text_primary_style,
+    text_success_style, text_warning_style,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,12 +93,12 @@ impl Default for HistorialState {
 fn kpi_card<'a>(
     titulo: &'a str,
     valor: String,
-    color_valor: iced::Color,
+    estilo_valor: fn(&iced::Theme) -> iced::widget::text::Style,
 ) -> Element<'a, HistorialMessage> {
     container(
         column![
-            text(titulo).size(11).color(color_texto_suave()),
-            text(valor).size(20).color(color_valor),
+            text(titulo).size(11).style(text_muted_style),
+            text(valor).size(20).style(estilo_valor),
         ]
         .spacing(4),
     )
@@ -124,13 +124,13 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
         .sum();
 
     let kpis = row![
-        kpi_card("Comprobantes", total_count.to_string(), color_primario()),
-        kpi_card("Autorizados", autorizadas.to_string(), color_exito()),
-        kpi_card("En espera / Error", pendientes_o_error.to_string(), color_alerta()),
+        kpi_card("Comprobantes", total_count.to_string(), text_primary_style),
+        kpi_card("Autorizados", autorizadas.to_string(), text_success_style),
+        kpi_card("En espera / Error", pendientes_o_error.to_string(), text_warning_style),
         kpi_card(
             "Facturado Autorizado",
             format!("${:.2}", monto_autorizado),
-            color_exito()
+            text_success_style
         ),
     ]
     .spacing(12);
@@ -172,7 +172,7 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                     text("No hay facturas que coincidan con el filtro").size(15),
                     text("Cuando emitas comprobantes aparecerán aquí con su estado SRI y RIDE PDF.")
                         .size(12)
-                        .color(color_texto_suave()),
+                        .style(text_muted_style),
                 ]
                 .spacing(4),
             )
@@ -244,7 +244,7 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                     text(numero).size(15),
                     text(fac.fecha_emision.format("%d/%m/%Y").to_string())
                         .size(13)
-                        .color(color_texto_suave()),
+                        .style(text_muted_style),
                     container(text(fac.estado.as_str()).size(11))
                         .padding([3, 10])
                         .style(badge_estado_style(fac.estado)),
@@ -256,14 +256,14 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                     .width(Length::Fill),
                     text(format!("${:.2}", fac.importe_total))
                         .size(16)
-                        .color(color_exito()),
+                        .style(text_success_style),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
                 row![
                     text(format!("Clave: {}", fac.clave_acceso))
                         .size(11)
-                        .color(color_texto_suave()),
+                        .style(text_muted_style),
                     space::horizontal(),
                     acciones,
                 ]
@@ -280,12 +280,12 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                         }
                         None => format!("[{} {}] {}", m.tipo, m.identificador, m.mensaje),
                     };
-                    let col = if fac.estado == EstadoFactura::Autorizado {
-                        color_exito()
+                    let st = if fac.estado == EstadoFactura::Autorizado {
+                        text_success_style
                     } else {
-                        color_error()
+                        text_danger_style
                     };
-                    card_col = card_col.push(text(msg_txt).size(11).color(col));
+                    card_col = card_col.push(text(msg_txt).size(11).style(st));
                 }
             }
 
