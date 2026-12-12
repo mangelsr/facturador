@@ -4,3 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+iced = { version = "0.14", features = ["tokio"] }
+openssl = "0.10"
+oxixml-c14n = "0.1"
+oxixml-dom = "0.1"
+quick-xml = "0.42"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
