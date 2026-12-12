@@ -17,8 +17,9 @@ use crate::app_service::{
 };
 use crate::domain::identificacion::validar_identificacion;
 use crate::domain::{
-    CampoAdicional, DetalleFactura, FormaPago, ImpuestoRetencion, TarifaIva, TipoComprobante,
-    TipoIdentificacion, calcular_base_linea, calcular_totales_preview, redondear_2,
+    CampoAdicional, ComprobanteBorrador, DetalleFactura, FormaPago, ImpuestoRetencion, TarifaIva,
+    TipoComprobante, TipoIdentificacion, calcular_base_linea, calcular_totales_preview,
+    redondear_2,
 };
 use crate::sri::firma::AlgoritmoFirma;
 use crate::storage::models::{Cliente, EstadoFactura, FacturaRegistro, Producto, PuntoEmision};
@@ -289,30 +290,27 @@ impl EmitirState {
             combo_box::State::new(productos.iter().cloned().map(OpcionProductoCombo).collect());
     }
 
-    pub fn cargar_desde_duplicado(
+    fn aplicar_identidad_duplicada(
         &mut self,
-        reg: &FacturaRegistro,
-        detalles: Vec<DetalleFactura>,
+        cliente_id: Option<i64>,
+        tipo_id: TipoIdentificacion,
+        identificacion: String,
+        razon_social: String,
         direccion: Option<String>,
         correo: Option<String>,
     ) {
-        self.cliente_id = reg.cliente_id;
-        self.identificacion = reg.cliente_identificacion.clone();
-        self.razon_social = reg.cliente_razon_social.clone();
-        self.tipo_id = if reg.cliente_identificacion == "9999999999999" {
-            TipoIdentificacion::ConsumidorFinal
-        } else if reg.cliente_identificacion.len() == 13 {
-            TipoIdentificacion::Ruc
-        } else if reg.cliente_identificacion.len() == 10 {
-            TipoIdentificacion::Cedula
-        } else {
-            TipoIdentificacion::Pasaporte
-        };
+        self.cliente_seleccionado = None;
+        self.producto_seleccionado = None;
+        self.cliente_id = cliente_id;
+        self.tipo_id = tipo_id;
+        self.identificacion = identificacion;
+        self.razon_social = razon_social;
         self.direccion = direccion.unwrap_or_default();
         self.correo = correo.unwrap_or_default();
-        self.establecimiento = reg.establecimiento.clone();
-        self.punto_emision = reg.punto_emision.clone();
-        self.lineas = detalles
+    }
+
+    fn detalles_a_lineas_borrador(detalles: Vec<DetalleFactura>) -> Vec<LineaBorrador> {
+        let mut lineas: Vec<LineaBorrador> = detalles
             .into_iter()
             .map(|d| LineaBorrador {
                 codigo_principal: d.codigo_principal,
@@ -323,9 +321,141 @@ impl EmitirState {
                 tarifa_iva: d.tarifa_iva,
             })
             .collect();
-        if self.lineas.is_empty() {
-            self.lineas.push(LineaBorrador::default());
+        if lineas.is_empty() {
+            lineas.push(LineaBorrador::default());
         }
+        lineas
+    }
+
+    fn campos_adicionales_a_borrador(campos: Vec<CampoAdicional>) -> Vec<CampoAdicionalBorrador> {
+        campos
+            .into_iter()
+            .map(|c| CampoAdicionalBorrador {
+                nombre: c.nombre,
+                valor: c.valor,
+            })
+            .collect()
+    }
+
+    pub fn cargar_comprobante_duplicado(
+        &mut self,
+        reg: &FacturaRegistro,
+        comprobante: ComprobanteBorrador,
+    ) {
+        self.establecimiento = reg.establecimiento.clone();
+        self.punto_emision = reg.punto_emision.clone();
+        self.ultimo_resultado = None;
+        self.error_validacion = None;
+
+        match comprobante {
+            ComprobanteBorrador::Factura(b) => {
+                self.tipo_comprobante = TipoComprobante::Factura;
+                self.aplicar_identidad_duplicada(
+                    reg.cliente_id,
+                    b.tipo_identificacion_comprador,
+                    b.identificacion_comprador,
+                    b.razon_social_comprador,
+                    b.direccion_comprador,
+                    b.correo_comprador,
+                );
+                self.propina = b.propina.normalize().to_string();
+                let mut formas: Vec<FormaPagoBorrador> = b
+                    .formas_pago
+                    .into_iter()
+                    .map(|fp| FormaPagoBorrador {
+                        forma_pago: OpcionFormaPago::desde_codigo(&fp.codigo),
+                        monto: fp.total.map(|t| t.normalize().to_string()).unwrap_or_default(),
+                        plazo_dias: fp.plazo.to_string(),
+                        unidad_tiempo: fp.unidad_tiempo,
+                    })
+                    .collect();
+                if formas.is_empty() {
+                    formas.push(FormaPagoBorrador::default());
+                }
+                self.forma_pago = formas[0].forma_pago.clone();
+                self.plazo_dias = formas[0].plazo_dias.clone();
+                self.formas_pago = formas;
+                self.info_adicional = Self::campos_adicionales_a_borrador(b.info_adicional);
+                self.lineas = Self::detalles_a_lineas_borrador(b.detalles);
+            }
+            ComprobanteBorrador::NotaCredito(nc) => {
+                self.tipo_comprobante = TipoComprobante::NotaCredito;
+                self.aplicar_identidad_duplicada(
+                    reg.cliente_id,
+                    nc.tipo_identificacion_comprador,
+                    nc.identificacion_comprador,
+                    nc.razon_social_comprador,
+                    None,
+                    nc.correo_comprador,
+                );
+                self.nc_num_doc_modificado = nc.num_doc_modificado;
+                self.nc_fecha_doc_sustento = nc.fecha_emision_doc_sustento.format("%Y-%m-%d").to_string();
+                self.nc_motivo = nc.motivo;
+                self.info_adicional = Self::campos_adicionales_a_borrador(nc.info_adicional);
+                self.lineas = Self::detalles_a_lineas_borrador(nc.detalles);
+            }
+            ComprobanteBorrador::Retencion(r) => {
+                self.tipo_comprobante = TipoComprobante::Retencion;
+                self.aplicar_identidad_duplicada(
+                    reg.cliente_id,
+                    r.tipo_identificacion_sujeto,
+                    r.identificacion_sujeto,
+                    r.razon_social_sujeto,
+                    None,
+                    r.correo_sujeto,
+                );
+                self.ret_periodo_fiscal = r.periodo_fiscal;
+                let mut lineas_ret: Vec<RetencionLineaBorrador> = r
+                    .impuestos
+                    .into_iter()
+                    .map(|imp| RetencionLineaBorrador {
+                        codigo: imp.codigo,
+                        codigo_retencion: imp.codigo_retencion,
+                        base_imponible: imp.base_imponible.normalize().to_string(),
+                        porcentaje_retener: imp.porcentaje_retener.normalize().to_string(),
+                        num_doc_sustento: imp.num_doc_sustento,
+                        fecha_doc_sustento: imp
+                            .fecha_emision_doc_sustento
+                            .format("%Y-%m-%d")
+                            .to_string(),
+                    })
+                    .collect();
+                if lineas_ret.is_empty() {
+                    lineas_ret.push(RetencionLineaBorrador::default());
+                }
+                self.ret_lineas = lineas_ret;
+                self.info_adicional = Self::campos_adicionales_a_borrador(r.info_adicional);
+            }
+        }
+    }
+
+    pub fn cargar_desde_duplicado(
+        &mut self,
+        reg: &FacturaRegistro,
+        detalles: Vec<DetalleFactura>,
+        direccion: Option<String>,
+        correo: Option<String>,
+    ) {
+        let tipo_id = if reg.cliente_identificacion == "9999999999999" {
+            TipoIdentificacion::ConsumidorFinal
+        } else if reg.cliente_identificacion.len() == 13 {
+            TipoIdentificacion::Ruc
+        } else if reg.cliente_identificacion.len() == 10 {
+            TipoIdentificacion::Cedula
+        } else {
+            TipoIdentificacion::Pasaporte
+        };
+        self.aplicar_identidad_duplicada(
+            reg.cliente_id,
+            tipo_id,
+            reg.cliente_identificacion.clone(),
+            reg.cliente_razon_social.clone(),
+            direccion,
+            correo,
+        );
+        self.establecimiento = reg.establecimiento.clone();
+        self.punto_emision = reg.punto_emision.clone();
+        self.lineas = Self::detalles_a_lineas_borrador(detalles);
         self.ultimo_resultado = None;
         self.error_validacion = None;
     }
@@ -1690,5 +1820,160 @@ mod tests {
             SolicitudComprobante::Retencion(_)
         ));
         let _ = view_emitir(&st);
+
+        // Fase 4: duplicación completa de Factura, NC y Retención via cargar_comprobante_duplicado
+        let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let reg_dup = FacturaRegistro {
+            id: Some(1),
+            tipo_comprobante: TipoComprobante::Factura,
+            clave_acceso: "123".to_string(),
+            ambiente: crate::domain::Ambiente::Pruebas,
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            secuencial: "000000010".to_string(),
+            fecha_emision: fecha,
+            cliente_id: Some(5),
+            cliente_identificacion: "1710034065".to_string(),
+            cliente_razon_social: "MARIA".to_string(),
+            total_sin_impuestos: Decimal::TEN,
+            total_descuento: Decimal::ZERO,
+            total_iva: Decimal::ZERO,
+            importe_total: Decimal::TEN,
+            estado: EstadoFactura::Autorizado,
+            numero_autorizacion: None,
+            fecha_autorizacion: None,
+            mensajes_sri: vec![],
+            xml_sin_firmar_path: None,
+            xml_firmado_path: None,
+            xml_autorizado_path: None,
+            ride_pdf_path: None,
+            correo_enviado: false,
+            snapshot_json: None,
+        };
+        let fac_comp = ComprobanteBorrador::Factura(crate::domain::FacturaBorrador {
+            ambiente: crate::domain::Ambiente::Pruebas,
+            razon_social_emisor: "EMISOR".to_string(),
+            nombre_comercial_emisor: None,
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: "123".to_string(),
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            secuencial: "000000010".to_string(),
+            dir_matriz: "Quito".to_string(),
+            dir_establecimiento: "Quito".to_string(),
+            contribuyente_especial: None,
+            obligado_contabilidad: false,
+            contribuyente_rimpe: None,
+            agente_retencion: None,
+            fecha_emision: fecha,
+            tipo_identificacion_comprador: TipoIdentificacion::Cedula,
+            razon_social_comprador: "MARIA".to_string(),
+            identificacion_comprador: "1710034065".to_string(),
+            direccion_comprador: Some("Av. Amazonas".to_string()),
+            correo_comprador: Some("maria@ejemplo.ec".to_string()),
+            propina: Decimal::new(250, 2),
+            formas_pago: vec![
+                FormaPago {
+                    codigo: "01".to_string(),
+                    total: Some(Decimal::from(10)),
+                    plazo: 0,
+                    unidad_tiempo: "dias".to_string(),
+                },
+                FormaPago {
+                    codigo: "19".to_string(),
+                    total: Some(Decimal::from(5)),
+                    plazo: 30,
+                    unidad_tiempo: "dias".to_string(),
+                },
+            ],
+            detalles: vec![DetalleFactura {
+                codigo_principal: "S1".to_string(),
+                codigo_auxiliar: None,
+                descripcion: "Servicio".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(10),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::Quince,
+            }],
+            info_adicional: vec![CampoAdicional {
+                nombre: "Proyecto".to_string(),
+                valor: "PRJ-9".to_string(),
+            }],
+        });
+        st.cargar_comprobante_duplicado(&reg_dup, fac_comp);
+        assert_eq!(st.tipo_comprobante, TipoComprobante::Factura);
+        assert_eq!(st.propina, "2.5");
+        assert_eq!(st.formas_pago.len(), 2);
+        assert_eq!(st.formas_pago[1].forma_pago.codigo, "19");
+        assert_eq!(st.info_adicional.len(), 1);
+
+        let nc_comp = ComprobanteBorrador::NotaCredito(crate::domain::NotaCreditoBorrador {
+            ambiente: crate::domain::Ambiente::Pruebas,
+            razon_social_emisor: "EMISOR".to_string(),
+            nombre_comercial_emisor: None,
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: "123".to_string(),
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            secuencial: "000000011".to_string(),
+            dir_matriz: "Quito".to_string(),
+            dir_establecimiento: "Quito".to_string(),
+            contribuyente_especial: None,
+            obligado_contabilidad: false,
+            contribuyente_rimpe: None,
+            agente_retencion: None,
+            fecha_emision: fecha,
+            tipo_identificacion_comprador: TipoIdentificacion::Cedula,
+            razon_social_comprador: "MARIA".to_string(),
+            identificacion_comprador: "1710034065".to_string(),
+            correo_comprador: None,
+            cod_doc_modificado: "01".to_string(),
+            num_doc_modificado: "002-003-000000009".to_string(),
+            fecha_emision_doc_sustento: fecha,
+            motivo: "Error en precio".to_string(),
+            detalles: vec![],
+            info_adicional: vec![],
+        });
+        st.cargar_comprobante_duplicado(&reg_dup, nc_comp);
+        assert_eq!(st.tipo_comprobante, TipoComprobante::NotaCredito);
+        assert_eq!(st.nc_num_doc_modificado, "002-003-000000009");
+        assert_eq!(st.nc_motivo, "Error en precio");
+
+        let ret_comp = ComprobanteBorrador::Retencion(crate::domain::RetencionBorrador {
+            ambiente: crate::domain::Ambiente::Pruebas,
+            razon_social_emisor: "EMISOR".to_string(),
+            nombre_comercial_emisor: None,
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: "123".to_string(),
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            secuencial: "000000012".to_string(),
+            dir_matriz: "Quito".to_string(),
+            dir_establecimiento: "Quito".to_string(),
+            contribuyente_especial: None,
+            obligado_contabilidad: false,
+            contribuyente_rimpe: None,
+            agente_retencion: None,
+            fecha_emision: fecha,
+            tipo_identificacion_sujeto: TipoIdentificacion::Ruc,
+            razon_social_sujeto: "PROVEEDOR".to_string(),
+            identificacion_sujeto: "1790016919001".to_string(),
+            correo_sujeto: None,
+            periodo_fiscal: "11/2026".to_string(),
+            impuestos: vec![ImpuestoRetencion {
+                codigo: "1".to_string(),
+                codigo_retencion: "312".to_string(),
+                base_imponible: Decimal::from(200),
+                porcentaje_retener: Decimal::new(175, 2),
+                cod_doc_sustento: "01".to_string(),
+                num_doc_sustento: "001001000000099".to_string(),
+                fecha_emision_doc_sustento: fecha,
+            }],
+            info_adicional: vec![],
+        });
+        st.cargar_comprobante_duplicado(&reg_dup, ret_comp);
+        assert_eq!(st.tipo_comprobante, TipoComprobante::Retencion);
+        assert_eq!(st.ret_periodo_fiscal, "11/2026");
+        assert_eq!(st.ret_lineas[0].codigo_retencion, "312");
     }
 }

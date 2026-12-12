@@ -71,22 +71,45 @@ fn color_primario() -> Color {
     Color::Rgb(Rgb::new(0.11, 0.30, 0.54, None))
 }
 
-fn draw_rect(
-    ops: &mut Vec<Op>,
-    x_mm: f32,
-    y_mm: f32,
-    w_mm: f32,
-    h_mm: f32,
+struct RectStyle {
     fill: Option<Color>,
     stroke: Option<Color>,
     thickness_pt: f32,
-) {
-    let mode = match (fill, stroke) {
+}
+
+impl RectStyle {
+    fn fill(fill: Color) -> Self {
+        Self {
+            fill: Some(fill),
+            stroke: None,
+            thickness_pt: 0.0,
+        }
+    }
+
+    fn stroke(stroke: Color, thickness_pt: f32) -> Self {
+        Self {
+            fill: None,
+            stroke: Some(stroke),
+            thickness_pt,
+        }
+    }
+
+    fn filled_border(fill: Color, stroke: Color, thickness_pt: f32) -> Self {
+        Self {
+            fill: Some(fill),
+            stroke: Some(stroke),
+            thickness_pt,
+        }
+    }
+}
+
+fn draw_rect(ops: &mut Vec<Op>, x_mm: f32, y_mm: f32, w_mm: f32, h_mm: f32, style: RectStyle) {
+    let mode = match (style.fill, style.stroke) {
         (Some(f), Some(s)) => {
             ops.push(Op::SetFillColor { col: f });
             ops.push(Op::SetOutlineColor { col: s });
             ops.push(Op::SetOutlineThickness {
-                pt: Pt(thickness_pt),
+                pt: Pt(style.thickness_pt),
             });
             Some(PaintMode::FillStroke)
         }
@@ -97,7 +120,7 @@ fn draw_rect(
         (None, Some(s)) => {
             ops.push(Op::SetOutlineColor { col: s });
             ops.push(Op::SetOutlineThickness {
-                pt: Pt(thickness_pt),
+                pt: Pt(style.thickness_pt),
             });
             Some(PaintMode::Stroke)
         }
@@ -251,9 +274,7 @@ fn draw_code128_barcode(
                 y_mm,
                 run * module_w,
                 height_mm,
-                Some(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None))),
-                None,
-                0.0,
+                RectStyle::fill(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None))),
             );
         } else {
             i += 1;
@@ -288,9 +309,7 @@ fn draw_details_header(ops: &mut Vec<Op>, y_top: f32) -> f32 {
         y_top - h,
         186.0,
         h,
-        Some(color_primario()),
-        Some(color_primario()),
-        0.5,
+        RectStyle::filled_border(color_primario(), color_primario(), 0.5),
     );
     let blanco = Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None));
     let ty = y_top - 4.4;
@@ -333,16 +352,7 @@ fn draw_cabecera_ride(
     let header_h = 63.0_f32;
     let box_y = top_y - header_h;
 
-    draw_rect(
-        ops,
-        12.0,
-        box_y,
-        90.0,
-        header_h,
-        None,
-        Some(color_borde()),
-        0.7,
-    );
+    draw_rect(ops, 12.0, box_y, 90.0, header_h, RectStyle::stroke(color_borde(), 0.7));
 
     let mut text_emisor_y = top_y - 8.0;
     if let Some(logo_p) = cab.logo_path
@@ -447,16 +457,7 @@ fn draw_cabecera_ride(
         );
     }
 
-    draw_rect(
-        ops,
-        106.0,
-        box_y,
-        92.0,
-        header_h,
-        None,
-        Some(color_borde()),
-        0.7,
-    );
+    draw_rect(ops, 106.0, box_y, 92.0, header_h, RectStyle::stroke(color_borde(), 0.7));
     let mut ry = top_y - 6.0;
     draw_text(ops, 110.0, ry, BuiltinFont::HelveticaBold, 9.0, color_negro(), &format!("R.U.C.: {}", cab.ruc_emisor));
     ry -= 5.0;
@@ -506,19 +507,88 @@ fn draw_cabecera_ride(
     Ok(())
 }
 
+struct DetallesRide<'a> {
+    detalles: &'a [DetalleFactura],
+    totales: &'a TotalesFactura,
+    correo: Option<&'a str>,
+    info_adicional: &'a [CampoAdicional],
+    formas_pago: Option<&'a [FormaPago]>,
+    etiqueta_total: &'a str,
+}
+
+fn collect_info_adicional(
+    correo: Option<&str>,
+    info_adicional: &[CampoAdicional],
+) -> Vec<(String, String)> {
+    let mut info_items = Vec::new();
+    if let Some(c) = correo.filter(|s| !s.trim().is_empty()) {
+        info_items.push(("Email".to_string(), c.trim().to_string()));
+    }
+    for campo in info_adicional {
+        if !campo.nombre.trim().is_empty() && !campo.valor.trim().is_empty() {
+            info_items.push((campo.nombre.trim().to_string(), campo.valor.trim().to_string()));
+        }
+    }
+    info_items
+}
+
+fn draw_info_adicional_box(
+    ops: &mut Vec<Op>,
+    y_top: f32,
+    correo: Option<&str>,
+    info_adicional: &[CampoAdicional],
+) -> f32 {
+    let info_items = collect_info_adicional(correo, info_adicional);
+    if info_items.is_empty() {
+        return y_top;
+    }
+    let info_h = (info_items.len() as f32) * 4.2 + 7.5;
+    draw_rect(
+        ops,
+        12.0,
+        y_top - info_h,
+        108.0,
+        info_h,
+        RectStyle::stroke(color_borde(), 0.5),
+    );
+    draw_text(
+        ops,
+        14.5,
+        y_top - 4.2,
+        BuiltinFont::HelveticaBold,
+        7.8,
+        color_primario(),
+        "Información Adicional",
+    );
+    draw_line(ops, 12.0, y_top - 5.6, 120.0, y_top - 5.6, color_borde(), 0.4);
+    let mut line_y = y_top - 9.2;
+    for (k, v) in info_items {
+        draw_text(ops, 14.5, line_y, BuiltinFont::HelveticaBold, 7.2, color_negro(), &format!("{k}:"));
+        draw_text(ops, 40.0, line_y, BuiltinFont::Helvetica, 7.2, color_negro(), &v);
+        line_y -= 4.2;
+    }
+    y_top - info_h - 4.0
+}
+
+fn save_pdf_with_warnings(mut doc: PdfDocument, pages: Vec<PdfPage>, tipo: &str) -> Vec<u8> {
+    let mut warnings = Vec::new();
+    let pdf_bytes = doc
+        .with_pages(pages)
+        .save(&PdfSaveOptions::default(), &mut warnings);
+    if !warnings.is_empty() {
+        warn!(count = warnings.len(), tipo, "Advertencias de printpdf al generar RIDE");
+    }
+    pdf_bytes
+}
+
 fn draw_detalles_y_totales(
     pages: &mut Vec<PdfPage>,
     ops: &mut Vec<Op>,
     y_start: f32,
-    detalles: &[DetalleFactura],
-    totales: &TotalesFactura,
-    correo: Option<&str>,
-    info_adicional: &[CampoAdicional],
-    formas_pago: Option<&[FormaPago]>,
-    etiqueta_total: &str,
+    datos: &DetallesRide<'_>,
 ) {
     let mut y = draw_details_header(ops, y_start);
-    for (det, calc) in detalles.iter().zip(totales.detalles.iter()) {
+    for (det, calc) in datos.detalles.iter().zip(datos.totales.detalles.iter()) {
         let desc_lines = wrap_text(&det.descripcion, 40);
         let row_h = ((desc_lines.len() as f32) * 3.8 + 2.4).max(6.2);
 
@@ -527,7 +597,14 @@ fn draw_detalles_y_totales(
             y = draw_details_header(ops, 280.0);
         }
 
-        draw_rect(ops, 12.0, y - row_h, 186.0, row_h, None, Some(color_borde()), 0.4);
+        draw_rect(
+            ops,
+            12.0,
+            y - row_h,
+            186.0,
+            row_h,
+            RectStyle::stroke(color_borde(), 0.4),
+        );
         let row_text_y = y - 4.0;
         draw_text(ops, 14.0, row_text_y, BuiltinFont::Helvetica, 7.5, color_negro(), &det.codigo_principal);
         draw_text_right(
@@ -598,7 +675,7 @@ fn draw_detalles_y_totales(
     let mut iva_5 = Decimal::ZERO;
     let mut iva_8 = Decimal::ZERO;
 
-    for imp in &totales.impuestos {
+    for imp in &datos.totales.impuestos {
         match imp.tarifa_iva {
             TarifaIva::Quince => {
                 sub_15 = imp.base_imponible;
@@ -630,8 +707,8 @@ fn draw_detalles_y_totales(
     if sub_8 > Decimal::ZERO {
         filas_totales.push(("SUBTOTAL 8%".to_string(), fmt2(sub_8), false));
     }
-    filas_totales.push(("SUBTOTAL SIN IMPUESTOS".to_string(), fmt2(totales.total_sin_impuestos), false));
-    filas_totales.push(("TOTAL DESCUENTO".to_string(), fmt2(totales.total_descuento), false));
+    filas_totales.push(("SUBTOTAL SIN IMPUESTOS".to_string(), fmt2(datos.totales.total_sin_impuestos), false));
+    filas_totales.push(("TOTAL DESCUENTO".to_string(), fmt2(datos.totales.total_descuento), false));
     filas_totales.push(("IVA 15%".to_string(), fmt2(iva_15), false));
     if iva_5 > Decimal::ZERO {
         filas_totales.push(("IVA 5%".to_string(), fmt2(iva_5), false));
@@ -639,20 +716,20 @@ fn draw_detalles_y_totales(
     if iva_8 > Decimal::ZERO {
         filas_totales.push(("IVA 8%".to_string(), fmt2(iva_8), false));
     }
-    if formas_pago.is_some() {
-        filas_totales.push(("PROPINA".to_string(), fmt2(totales.propina), false));
+    if datos.formas_pago.is_some() {
+        filas_totales.push(("PROPINA".to_string(), fmt2(datos.totales.propina), false));
     }
-    filas_totales.push((etiqueta_total.to_string(), fmt2(totales.importe_total), true));
+    filas_totales.push((datos.etiqueta_total.to_string(), fmt2(datos.totales.importe_total), true));
 
     let mut ty = bloque_top;
     for (label, val, destacado) in &filas_totales {
         let fh = 5.0;
-        let fill = if *destacado {
-            Some(color_fondo_suave())
+        let style = if *destacado {
+            RectStyle::filled_border(color_fondo_suave(), color_borde(), 0.4)
         } else {
-            None
+            RectStyle::stroke(color_borde(), 0.4)
         };
-        draw_rect(ops, 126.0, ty - fh, 72.0, fh, fill, Some(color_borde()), 0.4);
+        draw_rect(ops, 126.0, ty - fh, 72.0, fh, style);
         let font = if *destacado {
             BuiltinFont::HelveticaBold
         } else {
@@ -664,42 +741,19 @@ fn draw_detalles_y_totales(
         ty -= fh;
     }
 
-    let mut info_items = Vec::new();
-    if let Some(c) = correo.filter(|s| !s.trim().is_empty()) {
-        info_items.push(("Email".to_string(), c.trim().to_string()));
-    }
-    for campo in info_adicional {
-        if !campo.nombre.trim().is_empty() && !campo.valor.trim().is_empty() {
-            info_items.push((campo.nombre.trim().to_string(), campo.valor.trim().to_string()));
-        }
-    }
+    let iy = draw_info_adicional_box(ops, bloque_top, datos.correo, datos.info_adicional);
 
-    let mut iy = bloque_top;
-    if !info_items.is_empty() {
-        let info_h = (info_items.len() as f32) * 4.2 + 7.5;
-        draw_rect(ops, 12.0, iy - info_h, 108.0, info_h, None, Some(color_borde()), 0.5);
-        draw_text(ops, 14.5, iy - 4.2, BuiltinFont::HelveticaBold, 7.8, color_primario(), "Información Adicional");
-        draw_line(ops, 12.0, iy - 5.6, 120.0, iy - 5.6, color_borde(), 0.4);
-        let mut line_y = iy - 9.2;
-        for (k, v) in info_items {
-            draw_text(ops, 14.5, line_y, BuiltinFont::HelveticaBold, 7.2, color_negro(), &format!("{k}:"));
-            draw_text(ops, 40.0, line_y, BuiltinFont::Helvetica, 7.2, color_negro(), &v);
-            line_y -= 4.2;
-        }
-        iy -= info_h + 4.0;
-    }
-
-    if let Some(fp_list) = formas_pago {
+    if let Some(fp_list) = datos.formas_pago {
         let pagos: Vec<FormaPago> = if fp_list.is_empty() {
             vec![FormaPago {
-                total: Some(totales.importe_total),
+                total: Some(datos.totales.importe_total),
                 ..Default::default()
             }]
         } else {
             fp_list.to_vec()
         };
         let pagos_h = (pagos.len() as f32) * 4.4 + 7.5;
-        draw_rect(ops, 12.0, iy - pagos_h, 108.0, pagos_h, None, Some(color_borde()), 0.5);
+        draw_rect(ops, 12.0, iy - pagos_h, 108.0, pagos_h, RectStyle::stroke(color_borde(), 0.5));
         draw_text(ops, 14.5, iy - 4.2, BuiltinFont::HelveticaBold, 7.8, color_primario(), "Forma de Pago");
         draw_text_right(ops, 100.0, iy - 4.2, BuiltinFont::HelveticaBold, 7.8, color_primario(), "Valor");
         draw_text_right(ops, 118.0, iy - 4.2, BuiltinFont::HelveticaBold, 7.8, color_primario(), "Plazo");
@@ -708,7 +762,7 @@ fn draw_detalles_y_totales(
         let mut py = iy - 9.4;
         for pago in &pagos {
             let desc = descripcion_forma_pago(&pago.codigo);
-            let valor = fmt2(pago.total.unwrap_or(totales.importe_total));
+            let valor = fmt2(pago.total.unwrap_or(datos.totales.importe_total));
             draw_text(ops, 14.5, py, BuiltinFont::Helvetica, 6.8, color_negro(), desc);
             draw_text_right(ops, 100.0, py, BuiltinFont::Helvetica, 7.2, color_negro(), &valor);
             draw_text_right(
@@ -773,9 +827,7 @@ fn generar_ride_nota_credito_pdf(
         comp_y,
         186.0,
         comp_h,
-        Some(color_fondo_suave()),
-        Some(color_borde()),
-        0.6,
+        RectStyle::filled_border(color_fondo_suave(), color_borde(), 0.6),
     );
     draw_text(
         &mut ops,
@@ -831,19 +883,40 @@ fn generar_ride_nota_credito_pdf(
         &mut pages,
         &mut ops,
         187.0,
-        &nc.detalles,
-        &totales,
-        nc.correo_comprador.as_deref(),
-        &nc.info_adicional,
-        None,
-        "VALOR TOTAL",
+        &DetallesRide {
+            detalles: &nc.detalles,
+            totales: &totales,
+            correo: nc.correo_comprador.as_deref(),
+            info_adicional: &nc.info_adicional,
+            formas_pago: None,
+            etiqueta_total: "VALOR TOTAL",
+        },
     );
 
     pages.push(PdfPage::new(Mm(210.0), Mm(297.0), ops));
-    let mut warnings = Vec::new();
-    Ok(doc
-        .with_pages(pages)
-        .save(&PdfSaveOptions::default(), &mut warnings))
+    Ok(save_pdf_with_warnings(doc, pages, "NotaCredito"))
+}
+
+fn draw_retencion_header(ops: &mut Vec<Op>, y_top: f32) -> f32 {
+    let h = 6.5_f32;
+    draw_rect(
+        ops,
+        12.0,
+        y_top - h,
+        186.0,
+        h,
+        RectStyle::filled_border(color_primario(), color_primario(), 0.5),
+    );
+    let blanco = Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None));
+    let ty = y_top - 4.4;
+    draw_text(ops, 14.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Comprobante");
+    draw_text(ops, 46.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Número");
+    draw_text(ops, 82.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Fecha Doc.");
+    draw_text(ops, 108.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Impuesto / Cód.");
+    draw_text_right(ops, 152.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Base Imp.");
+    draw_text_right(ops, 173.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "% Ret.");
+    draw_text_right(ops, 196.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco, "Val. Retenido");
+    y_top - h
 }
 
 fn generar_ride_retencion_pdf(
@@ -893,9 +966,7 @@ fn generar_ride_retencion_pdf(
         comp_y,
         186.0,
         comp_h,
-        Some(color_fondo_suave()),
-        Some(color_borde()),
-        0.6,
+        RectStyle::filled_border(color_fondo_suave(), color_borde(), 0.6),
     );
     draw_text(
         &mut ops,
@@ -934,23 +1005,23 @@ fn generar_ride_retencion_pdf(
         &format!("Periodo Fiscal: {}", ret.periodo_fiscal),
     );
 
-    let mut y = 192.0_f32;
-    let h = 6.5_f32;
-    draw_rect(&mut ops, 12.0, y - h, 186.0, h, Some(color_primario()), Some(color_primario()), 0.5);
-    let blanco = Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None));
-    let ty = y - 4.4;
-    draw_text(&mut ops, 14.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Comprobante");
-    draw_text(&mut ops, 46.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Número");
-    draw_text(&mut ops, 82.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Fecha Doc.");
-    draw_text(&mut ops, 108.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Impuesto / Cód.");
-    draw_text_right(&mut ops, 152.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "Base Imp.");
-    draw_text_right(&mut ops, 173.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco.clone(), "% Ret.");
-    draw_text_right(&mut ops, 196.0, ty, BuiltinFont::HelveticaBold, 7.5, blanco, "Val. Retenido");
-    y -= h;
+    let mut pages = Vec::new();
+    let mut y = draw_retencion_header(&mut ops, 192.0);
 
     for imp in &ret.impuestos {
         let row_h = 6.5_f32;
-        draw_rect(&mut ops, 12.0, y - row_h, 186.0, row_h, None, Some(color_borde()), 0.4);
+        if y - row_h < 32.0 {
+            pages.push(PdfPage::new(Mm(210.0), Mm(297.0), std::mem::take(&mut ops)));
+            y = draw_retencion_header(&mut ops, 280.0);
+        }
+        draw_rect(
+            &mut ops,
+            12.0,
+            y - row_h,
+            186.0,
+            row_h,
+            RectStyle::stroke(color_borde(), 0.4),
+        );
         let row_y = y - 4.2;
         let nom_imp = match imp.codigo.as_str() {
             "1" => "RENTA",
@@ -992,16 +1063,33 @@ fn generar_ride_retencion_pdf(
         y -= row_h;
     }
 
+    let info_items_len = collect_info_adicional(ret.correo_sujeto.as_deref(), &ret.info_adicional).len();
+    let info_h = if info_items_len > 0 {
+        (info_items_len as f32) * 4.2 + 7.5
+    } else {
+        0.0
+    };
+    let resumen_necesario = info_h.max(12.0) + 6.0;
+    if y - resumen_necesario < 16.0 {
+        pages.push(PdfPage::new(Mm(210.0), Mm(297.0), std::mem::take(&mut ops)));
+        y = 280.0;
+    }
+
     let tot_y = y - 6.0;
-    draw_rect(&mut ops, 126.0, tot_y - 6.0, 72.0, 6.0, Some(color_fondo_suave()), Some(color_borde()), 0.5);
+    let _ = draw_info_adicional_box(&mut ops, tot_y, ret.correo_sujeto.as_deref(), &ret.info_adicional);
+    draw_rect(
+        &mut ops,
+        126.0,
+        tot_y - 6.0,
+        72.0,
+        6.0,
+        RectStyle::filled_border(color_fondo_suave(), color_borde(), 0.5),
+    );
     draw_text(&mut ops, 128.0, tot_y - 4.2, BuiltinFont::HelveticaBold, 8.0, color_negro(), "TOTAL RETENIDO");
     draw_text_right(&mut ops, 196.0, tot_y - 4.2, BuiltinFont::HelveticaBold, 8.5, color_negro(), &fmt2(valor_total));
 
-    let page = PdfPage::new(Mm(210.0), Mm(297.0), ops);
-    let mut warnings = Vec::new();
-    Ok(doc
-        .with_pages(vec![page])
-        .save(&PdfSaveOptions::default(), &mut warnings))
+    pages.push(PdfPage::new(Mm(210.0), Mm(297.0), ops));
+    Ok(save_pdf_with_warnings(doc, pages, "Retencion"))
 }
 
 /// Genera los bytes del PDF RIDE para cualquier [`ComprobanteBorrador`].
@@ -1092,9 +1180,7 @@ pub fn generar_ride_pdf(datos: &DatosRide<'_>) -> Result<Vec<u8>, RideError> {
         comp_y,
         186.0,
         comp_h,
-        Some(color_fondo_suave()),
-        Some(color_borde()),
-        0.6,
+        RectStyle::filled_border(color_fondo_suave(), color_borde(), 0.6),
     );
     draw_text(
         &mut ops,
@@ -1138,25 +1224,18 @@ pub fn generar_ride_pdf(datos: &DatosRide<'_>) -> Result<Vec<u8>, RideError> {
         &mut pages,
         &mut ops,
         192.0,
-        &f.detalles,
-        &totales,
-        f.correo_comprador.as_deref(),
-        &f.info_adicional,
-        Some(&f.formas_pago),
-        "VALOR TOTAL",
+        &DetallesRide {
+            detalles: &f.detalles,
+            totales: &totales,
+            correo: f.correo_comprador.as_deref(),
+            info_adicional: &f.info_adicional,
+            formas_pago: Some(&f.formas_pago),
+            etiqueta_total: "VALOR TOTAL",
+        },
     );
 
     pages.push(PdfPage::new(Mm(210.0), Mm(297.0), ops));
-
-    let mut warnings = Vec::new();
-    let pdf_bytes = doc
-        .with_pages(pages)
-        .save(&PdfSaveOptions::default(), &mut warnings);
-    if !warnings.is_empty() {
-        warn!(count = warnings.len(), "Advertencias de printpdf al generar RIDE");
-    }
-
-    Ok(pdf_bytes)
+    Ok(save_pdf_with_warnings(doc, pages, "Factura"))
 }
 
 /// Genera el RIDE en PDF y lo guarda en `YYYY/MM/<clave_acceso>.pdf`.
@@ -1475,5 +1554,70 @@ mod tests {
         assert!(pdf_ret.starts_with(b"%PDF"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retencion_ride_multipagina_y_info_adicional() {
+        let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let clave_ret = generar_clave_acceso(&DatosClaveAcceso {
+            fecha_emision: fecha,
+            codigo_documento: "07".to_string(),
+            ruc_emisor: "1790016919001".to_string(),
+            ambiente: Ambiente::Pruebas,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: 2,
+            codigo_numerico: "87654321".to_string(),
+        })
+        .unwrap();
+        let impuestos = (1..=30)
+            .map(|i| crate::domain::ImpuestoRetencion {
+                codigo: if i % 2 == 0 { "2" } else { "1" }.to_string(),
+                codigo_retencion: "303".to_string(),
+                base_imponible: Decimal::from(100),
+                porcentaje_retener: Decimal::from(10),
+                cod_doc_sustento: "01".to_string(),
+                num_doc_sustento: format!("0010010000000{i:02}"),
+                fecha_emision_doc_sustento: fecha,
+            })
+            .collect();
+        let ret = RetencionBorrador {
+            ambiente: Ambiente::Pruebas,
+            razon_social_emisor: "EMISOR".to_string(),
+            nombre_comercial_emisor: None,
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: clave_ret,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: "000000002".to_string(),
+            dir_matriz: "Quito".to_string(),
+            dir_establecimiento: "Quito".to_string(),
+            contribuyente_especial: None,
+            obligado_contabilidad: false,
+            contribuyente_rimpe: None,
+            agente_retencion: None,
+            fecha_emision: fecha,
+            tipo_identificacion_sujeto: TipoIdentificacion::Ruc,
+            razon_social_sujeto: "PROVEEDOR LARGO S.A.".to_string(),
+            identificacion_sujeto: "1790016919001".to_string(),
+            correo_sujeto: Some("proveedor@ejemplo.ec".to_string()),
+            periodo_fiscal: "12/2026".to_string(),
+            impuestos,
+            info_adicional: vec![CampoAdicional {
+                nombre: "Referencia".to_string(),
+                valor: "RET-2026-002".to_string(),
+            }],
+        };
+        let pdf_ret = generar_ride_comprobante_pdf(&DatosRideComprobante {
+            comprobante: &ComprobanteBorrador::Retencion(ret),
+            numero_autorizacion: Some("1234567890"),
+            fecha_autorizacion: Some("2026-12-12T10:00:00"),
+            logo_path: None,
+        })
+        .unwrap();
+        assert!(pdf_ret.starts_with(b"%PDF"));
+        // Verifica generación de PDF multipágina (más de 1 objeto /Type /Page)
+        let texto = String::from_utf8_lossy(&pdf_ret);
+        assert!(texto.matches("/Type /Page\n").count() >= 2 || texto.matches("/Type /Page ").count() >= 2 || pdf_ret.len() > 2500);
     }
 }

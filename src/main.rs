@@ -1,12 +1,34 @@
 //! Aplicación de escritorio en Rust + Iced para facturación electrónica SRI (Ecuador).
 
+use std::fs::OpenOptions;
+use std::sync::Mutex;
+
+use facturador::storage::files::RutasApp;
 use facturador::ui::FacturadorApp;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::writer::{BoxMakeWriter, MakeWriterExt};
 
-pub fn main() -> iced::Result {
+fn configurar_logging() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("facturador=info,warn"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let writer = match RutasApp::sistema().and_then(|r| r.log_path()).and_then(|p| {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .map_err(|e| facturador::storage::StorageError::Io(e.to_string()))
+    }) {
+        Ok(file) => BoxMakeWriter::new(std::io::stderr.and(Mutex::new(file))),
+        Err(_) => BoxMakeWriter::new(std::io::stderr),
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(writer)
+        .try_init();
+}
+
+pub fn main() -> iced::Result {
+    configurar_logging();
 
     iced::application(FacturadorApp::new, FacturadorApp::update, FacturadorApp::view)
         .title("Facturador SRI — Escritorio")

@@ -172,26 +172,28 @@ fn rsa_key_value_xml(cert: &X509) -> Result<String, SriError> {
     }
 }
 
-fn build_signature_block(
-    sig_id: &str,
-    signed_info_id: &str,
-    cert_id: &str,
-    signed_props_id: &str,
+struct SignatureBlockParams<'a> {
+    sig_id: &'a str,
+    signed_info_id: &'a str,
+    cert_id: &'a str,
+    signed_props_id: &'a str,
     alg: AlgoritmoFirma,
-    digest_comprobante: &str,
-    digest_signed_props: &str,
-    digest_key_info: &str,
-    signature_value_b64: &str,
-    cert_b64: &str,
-    key_value_xml: &str,
-    signing_time: &str,
-    cert_digest_b64: &str,
-    issuer_dn: &str,
-    serial_dec: &str,
-) -> String {
-    let sig_uri = alg.signature_uri();
-    let dig_uri = alg.digest_uri();
-    let issuer_escaped = escape_xml_text(issuer_dn);
+    digest_comprobante: &'a str,
+    digest_signed_props: &'a str,
+    digest_key_info: &'a str,
+    signature_value_b64: &'a str,
+    cert_b64: &'a str,
+    key_value_xml: &'a str,
+    signing_time: &'a str,
+    cert_digest_b64: &'a str,
+    issuer_dn: &'a str,
+    serial_dec: &'a str,
+}
+
+fn build_signature_block(p: &SignatureBlockParams<'_>) -> String {
+    let sig_uri = p.alg.signature_uri();
+    let dig_uri = p.alg.digest_uri();
+    let issuer_escaped = escape_xml_text(p.issuer_dn);
 
     format!(
         concat!(
@@ -241,25 +243,25 @@ fn build_signature_block(
         ),
         ns_ds = NS_DS,
         ns_etsi = NS_ETSI,
-        sig_id = sig_id,
-        signed_info_id = signed_info_id,
+        sig_id = p.sig_id,
+        signed_info_id = p.signed_info_id,
         c14n = C14N_1_0_URI,
         sig_uri = sig_uri,
         enveloped = ENVELOPED_SIG_URI,
         dig_uri = dig_uri,
-        digest_comprobante = digest_comprobante,
+        digest_comprobante = p.digest_comprobante,
         sp_type = SIGNED_PROPS_TYPE,
-        signed_props_id = signed_props_id,
-        digest_signed_props = digest_signed_props,
-        cert_id = cert_id,
-        digest_key_info = digest_key_info,
-        signature_value_b64 = signature_value_b64,
-        cert_b64 = cert_b64,
-        key_value_xml = key_value_xml,
-        signing_time = signing_time,
-        cert_digest_b64 = cert_digest_b64,
+        signed_props_id = p.signed_props_id,
+        digest_signed_props = p.digest_signed_props,
+        cert_id = p.cert_id,
+        digest_key_info = p.digest_key_info,
+        signature_value_b64 = p.signature_value_b64,
+        cert_b64 = p.cert_b64,
+        key_value_xml = p.key_value_xml,
+        signing_time = p.signing_time,
+        cert_digest_b64 = p.cert_digest_b64,
         issuer_escaped = issuer_escaped,
-        serial_dec = serial_dec,
+        serial_dec = p.serial_dec,
     )
 }
 
@@ -316,23 +318,24 @@ pub fn firmar_xml_xades_bes(
 
     // 3. Construir borrador embebido para calcular C14N de <etsi:SignedProperties> y <ds:KeyInfo>
     //    heredando el contexto exacto de namespaces del documento.
-    let sig_draft = build_signature_block(
-        &sig_id,
-        &signed_info_id,
-        &cert_id,
-        &signed_props_id,
+    let mut sig_params = SignatureBlockParams {
+        sig_id: &sig_id,
+        signed_info_id: &signed_info_id,
+        cert_id: &cert_id,
+        signed_props_id: &signed_props_id,
         alg,
-        &digest_comprobante,
-        "",
-        "",
-        "",
-        &cert_b64,
-        &key_value_xml,
-        &signing_time,
-        &cert_digest_b64,
-        &issuer_dn,
-        &serial_dec,
-    );
+        digest_comprobante: &digest_comprobante,
+        digest_signed_props: "",
+        digest_key_info: "",
+        signature_value_b64: "",
+        cert_b64: &cert_b64,
+        key_value_xml: &key_value_xml,
+        signing_time: &signing_time,
+        cert_digest_b64: &cert_digest_b64,
+        issuer_dn: &issuer_dn,
+        serial_dec: &serial_dec,
+    };
+    let sig_draft = build_signature_block(&sig_params);
     let xml_draft = inject_before_closing_root(xml_sin_firmar, &sig_draft)?;
     let doc_draft = build::parse_str(&xml_draft).map_err(|e| SriError::XmlDom(e.to_string()))?;
 
@@ -347,23 +350,9 @@ pub fn firmar_xml_xades_bes(
     let digest_key_info = digest_b64(alg, &c14n_ki)?;
 
     // 4. Reconstruir con los digests reales y canonicalizar <ds:SignedInfo> para firmarlo.
-    let sig_with_digests = build_signature_block(
-        &sig_id,
-        &signed_info_id,
-        &cert_id,
-        &signed_props_id,
-        alg,
-        &digest_comprobante,
-        &digest_signed_props,
-        &digest_key_info,
-        "",
-        &cert_b64,
-        &key_value_xml,
-        &signing_time,
-        &cert_digest_b64,
-        &issuer_dn,
-        &serial_dec,
-    );
+    sig_params.digest_signed_props = &digest_signed_props;
+    sig_params.digest_key_info = &digest_key_info;
+    let sig_with_digests = build_signature_block(&sig_params);
     let xml_with_digests = inject_before_closing_root(xml_sin_firmar, &sig_with_digests)?;
     let doc_si =
         build::parse_str(&xml_with_digests).map_err(|e| SriError::XmlDom(e.to_string()))?;
@@ -383,23 +372,8 @@ pub fn firmar_xml_xades_bes(
     let sig_b64 = BASE64.encode(sig_bytes);
 
     // 5. Ensamblar XML final con <ds:SignatureValue>.
-    let sig_final = build_signature_block(
-        &sig_id,
-        &signed_info_id,
-        &cert_id,
-        &signed_props_id,
-        alg,
-        &digest_comprobante,
-        &digest_signed_props,
-        &digest_key_info,
-        &sig_b64,
-        &cert_b64,
-        &key_value_xml,
-        &signing_time,
-        &cert_digest_b64,
-        &issuer_dn,
-        &serial_dec,
-    );
+    sig_params.signature_value_b64 = &sig_b64;
+    let sig_final = build_signature_block(&sig_params);
     inject_before_closing_root(xml_sin_firmar, &sig_final)
 }
 

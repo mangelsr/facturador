@@ -449,7 +449,7 @@ pub fn calcular_base_linea(cantidad: Decimal, precio_unitario: Decimal, descuent
     redondear_2((cantidad * precio_unitario) - descuento).max(Decimal::ZERO)
 }
 
-fn acumular_totales<'a>(
+fn acumular_totales(
     items: impl Iterator<Item = (Decimal, Decimal, TarifaIva)>,
     capacidad: usize,
     propina: Decimal,

@@ -106,4 +106,26 @@ impl RutasApp {
         fs::create_dir_all(&dir).map_err(|e| StorageError::Io(e.to_string()))?;
         Ok(dir.join(format!("{clave_acceso}.pdf")))
     }
+
+    /// Devuelve la ruta del archivo de logs y crea el directorio `logs/` si no existe.
+    pub fn log_path(&self) -> Result<PathBuf, StorageError> {
+        let dir = self.base_dir.join("logs");
+        fs::create_dir_all(&dir).map_err(|e| StorageError::Io(e.to_string()))?;
+        Ok(dir.join("facturador.log"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_path_crea_directorio_logs() {
+        let base = std::env::temp_dir().join(format!("facturador_log_{}", std::process::id()));
+        let rutas = RutasApp::en_directorio(base.clone()).unwrap();
+        let lp = rutas.log_path().unwrap();
+        assert!(lp.ends_with("logs/facturador.log"));
+        assert!(base.join("logs").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

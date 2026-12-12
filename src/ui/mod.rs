@@ -15,8 +15,7 @@ use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 
 use crate::app_service::{
     AppServices, InfoCertificado, ResultadoFlujoEmision, ResumenImportacionCsv,
-    cargar_detalles_para_duplicar, exportar_clientes_csv, exportar_productos_csv,
-    inspeccionar_p12,
+    cargar_comprobante_para_duplicar, inspeccionar_p12,
 };
 use crate::domain::Ambiente;
 use crate::email::probar_conexion_smtp;
@@ -150,15 +149,19 @@ impl FacturadorApp {
             Vista::Emitir
         };
 
-        let mut catalogos = CatalogosState::default();
-        catalogos.clientes = clientes;
-        catalogos.total_clientes = total_clientes;
-        catalogos.productos = productos;
-        catalogos.total_productos = total_productos;
+        let catalogos = CatalogosState {
+            clientes,
+            total_clientes,
+            productos,
+            total_productos,
+            ..Default::default()
+        };
 
-        let mut historial = HistorialState::default();
-        historial.facturas = facturas;
-        historial.total_registros = total_facturas;
+        let historial = HistorialState {
+            facturas,
+            total_registros: total_facturas,
+            ..Default::default()
+        };
 
         let modo_oscuro = db
             .obtener_preferencia("tema_oscuro")
@@ -581,14 +584,18 @@ impl FacturadorApp {
                 )
             }
             HistorialMessage::DuplicarFactura(clave) => {
-                match cargar_detalles_para_duplicar(&self.services.db, &clave) {
-                    Ok((reg, detalles, dir, correo)) => {
-                        self.emitir.cargar_desde_duplicado(&reg, detalles, dir, correo);
-                        self.vista_actual = Vista::Emitir;
-                        self.estado_global = format!(
-                            "Factura {}-{}-{} duplicada como borrador.",
-                            reg.establecimiento, reg.punto_emision, reg.secuencial
+                match cargar_comprobante_para_duplicar(&self.services.db, &clave) {
+                    Ok(dup) => {
+                        let desc = format!(
+                            "{}-{}-{}",
+                            dup.registro.establecimiento,
+                            dup.registro.punto_emision,
+                            dup.registro.secuencial
                         );
+                        self.emitir
+                            .cargar_comprobante_duplicado(&dup.registro, dup.comprobante);
+                        self.vista_actual = Vista::Emitir;
+                        self.estado_global = format!("Comprobante {desc} duplicado como borrador.");
                     }
                     Err(e) => self.estado_global = format!("Error al duplicar: {e}"),
                 }
@@ -652,28 +659,15 @@ impl FacturadorApp {
                 }
             }
             CatalogosMessage::ExportarClientesCsv => {
-                let csv = match exportar_clientes_csv(&self.catalogos.clientes) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        self.estado_global = format!("Error exportando CSV: {e}");
-                        return Task::none();
-                    }
-                };
+                let services = self.services.clone();
                 return Task::perform(
                     async move {
-                        let file = rfd::AsyncFileDialog::new()
-                            .set_file_name("clientes.csv")
-                            .add_filter("CSV", &["csv"])
-                            .save_file()
-                            .await;
-                        match file {
-                            Some(f) => f
-                                .write(csv.as_bytes())
-                                .await
-                                .map(|_| "Clientes exportados a CSV.".to_string())
-                                .map_err(|e| e.to_string()),
-                            None => Ok("Exportación cancelada.".to_string()),
-                        }
+                        let csv = services
+                            .exportar_todos_clientes_csv()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        guardar_csv_con_dialogo("clientes.csv", &csv, "Clientes exportados a CSV.")
+                            .await
                     },
                     Message::CsvExportado,
                 );
@@ -697,28 +691,15 @@ impl FacturadorApp {
                 );
             }
             CatalogosMessage::ExportarProductosCsv => {
-                let csv = match exportar_productos_csv(&self.catalogos.productos) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        self.estado_global = format!("Error exportando CSV: {e}");
-                        return Task::none();
-                    }
-                };
+                let services = self.services.clone();
                 return Task::perform(
                     async move {
-                        let file = rfd::AsyncFileDialog::new()
-                            .set_file_name("productos.csv")
-                            .add_filter("CSV", &["csv"])
-                            .save_file()
-                            .await;
-                        match file {
-                            Some(f) => f
-                                .write(csv.as_bytes())
-                                .await
-                                .map(|_| "Productos exportados a CSV.".to_string())
-                                .map_err(|e| e.to_string()),
-                            None => Ok("Exportación cancelada.".to_string()),
-                        }
+                        let csv = services
+                            .exportar_todos_productos_csv()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        guardar_csv_con_dialogo("productos.csv", &csv, "Productos exportados a CSV.")
+                            .await
                     },
                     Message::CsvExportado,
                 );
@@ -774,30 +755,26 @@ impl FacturadorApp {
 
     fn handle_config(&mut self, msg: ConfigMessage) -> Task<Message> {
         match msg {
-            ConfigMessage::SeleccionarLogo => {
-                return Task::perform(
-                    async {
-                        let f = rfd::AsyncFileDialog::new()
-                            .add_filter("Imagen", &["png", "jpg", "jpeg"])
-                            .pick_file()
-                            .await;
-                        f.map(|h| h.path().to_string_lossy().to_string())
-                    },
-                    |p| Message::Config(ConfigMessage::LogoElegido(p)),
-                );
-            }
-            ConfigMessage::SeleccionarP12 => {
-                return Task::perform(
-                    async {
-                        let f = rfd::AsyncFileDialog::new()
-                            .add_filter("Certificado PKCS#12", &["p12", "pfx"])
-                            .pick_file()
-                            .await;
-                        f.map(|h| h.path().to_string_lossy().to_string())
-                    },
-                    |p| Message::Config(ConfigMessage::P12Elegido(p)),
-                );
-            }
+            ConfigMessage::SeleccionarLogo => Task::perform(
+                async {
+                    let f = rfd::AsyncFileDialog::new()
+                        .add_filter("Imagen", &["png", "jpg", "jpeg"])
+                        .pick_file()
+                        .await;
+                    f.map(|h| h.path().to_string_lossy().to_string())
+                },
+                |p| Message::Config(ConfigMessage::LogoElegido(p)),
+            ),
+            ConfigMessage::SeleccionarP12 => Task::perform(
+                async {
+                    let f = rfd::AsyncFileDialog::new()
+                        .add_filter("Certificado PKCS#12", &["p12", "pfx"])
+                        .pick_file()
+                        .await;
+                    f.map(|h| h.path().to_string_lossy().to_string())
+                },
+                |p| Message::Config(ConfigMessage::P12Elegido(p)),
+            ),
             ConfigMessage::VerificarYGuardarP12 => {
                 if self.config.p12_path.trim().is_empty() {
                     self.config.mensaje_error =
@@ -1101,6 +1078,26 @@ fn nav_btn<'a>(
         .style(sidebar_nav_button_style(activo))
         .on_press(Message::CambiarVista(target))
         .into()
+}
+
+async fn guardar_csv_con_dialogo(
+    nombre_archivo: &'static str,
+    contenido: &str,
+    mensaje_ok: &'static str,
+) -> Result<String, String> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_file_name(nombre_archivo)
+        .add_filter("CSV", &["csv"])
+        .save_file()
+        .await;
+    match file {
+        Some(f) => f
+            .write(contenido.as_bytes())
+            .await
+            .map(|_| mensaje_ok.to_string())
+            .map_err(|e| e.to_string()),
+        None => Ok("Exportación cancelada.".to_string()),
+    }
 }
 
 #[cfg(test)]
