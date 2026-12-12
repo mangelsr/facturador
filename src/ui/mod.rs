@@ -7,22 +7,25 @@ pub mod historial;
 pub mod theme;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::keyboard::{self, Key};
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
-use rust_decimal::Decimal;
 
 use crate::app_service::{
-    ResultadoFlujoEmision, cargar_detalles_para_duplicar, emitir_factura_completa,
-    generar_ride_desde_registro, inspeccionar_p12, reconsultar_autorizacion_factura,
+    ResultadoFlujoEmision, cargar_detalles_para_duplicar, emitir_factura_completa_con_cliente,
+    exportar_clientes_csv, exportar_productos_csv, generar_ride_desde_registro,
+    importar_clientes_csv, importar_productos_csv, inspeccionar_p12,
+    reconsultar_autorizacion_factura_con_cliente, reenviar_factura_al_sri_con_cliente,
     reenviar_factura_email,
 };
-use crate::domain::{Ambiente, TarifaIva, TipoIdentificacion};
+use crate::domain::Ambiente;
 use crate::email::probar_conexion_smtp;
 use crate::ride::abrir_pdf_en_visor;
+use crate::sri::soap::ClienteSri;
 use crate::storage::SqliteStorage;
-use crate::storage::models::{Cliente, FiltroFacturas, Producto};
+use crate::storage::models::FiltroFacturas;
 use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD, SECRETO_SMTP_PASSWORD};
 use crate::ui::catalogos::{
     CatalogosMessage, CatalogosState, update_catalogos_local, view_catalogos,
@@ -53,6 +56,7 @@ pub enum Message {
     Catalogos(CatalogosMessage),
     Config(ConfigMessage),
     EmisionTerminada(Result<ResultadoFlujoEmision, String>),
+    EnvioSriTerminado(Result<ResultadoFlujoEmision, String>),
     ReconsultaTerminada(Result<ResultadoFlujoEmision, String>),
     ReenvioTerminado(Result<(), String>),
     PruebaSmtpTerminada(Result<bool, String>),
@@ -66,6 +70,7 @@ pub enum Message {
 pub struct FacturadorApp {
     db: Arc<SqliteStorage>,
     secretos: Arc<AlmacenSecretos>,
+    cliente_sri: ClienteSri,
     vista_actual: Vista,
     ambiente_activo: Ambiente,
     modo_oscuro: bool,
@@ -84,6 +89,8 @@ impl FacturadorApp {
     }
 
     pub fn con_dependencias(db: Arc<SqliteStorage>, secretos: Arc<AlmacenSecretos>) -> Self {
+        let cliente_sri =
+            ClienteSri::nuevo().expect("no se pudo inicializar cliente HTTP/SOAP SRI");
 
         let clientes = db.buscar_clientes("").unwrap_or_default();
         let productos = db.buscar_productos("").unwrap_or_default();
@@ -154,6 +161,7 @@ impl FacturadorApp {
         Self {
             db,
             secretos,
+            cliente_sri,
             vista_actual: vista_inicial,
             ambiente_activo,
             modo_oscuro,
@@ -254,6 +262,22 @@ impl FacturadorApp {
                     Err(e) => {
                         self.emitir.error_validacion = Some(e.clone());
                         self.estado_global = format!("Error al emitir: {e}");
+                        self.recargar_historial();
+                    }
+                }
+                Task::none()
+            }
+            Message::EnvioSriTerminado(res) => {
+                self.historial.clave_ocupada = None;
+                match res {
+                    Ok(r) => {
+                        self.estado_global =
+                            format!("Envío SRI {}: {}", r.numero_factura, r.estado.as_str());
+                        self.recargar_historial();
+                    }
+                    Err(e) => {
+                        self.estado_global = format!("Error al enviar al SRI: {e}");
+                        self.recargar_historial();
                     }
                 }
                 Task::none()
@@ -303,72 +327,41 @@ impl FacturadorApp {
                 Task::none()
             }
             Message::ClientesCsvImportado(Some(contenido)) => {
-                let mut count = 0usize;
-                for linea in contenido.lines().skip(1) {
-                    let cols: Vec<&str> = linea.split(',').collect();
-                    if cols.len() >= 3 {
-                        let tipo = match cols[0].trim() {
-                            "04" => TipoIdentificacion::Ruc,
-                            "06" => TipoIdentificacion::Pasaporte,
-                            "07" => TipoIdentificacion::ConsumidorFinal,
-                            "08" => TipoIdentificacion::IdentificacionExterior,
-                            _ => TipoIdentificacion::Cedula,
+                match importar_clientes_csv(&self.db, &contenido) {
+                    Ok(res) => {
+                        self.recargar_catalogos();
+                        self.estado_global = if res.omitidos > 0 {
+                            format!(
+                                "Clientes importados desde CSV: {} (omitidos: {})",
+                                res.importados, res.omitidos
+                            )
+                        } else {
+                            format!("Clientes importados desde CSV: {}", res.importados)
                         };
-                        let cli = Cliente {
-                            id: None,
-                            tipo_identificacion: tipo,
-                            identificacion: cols[1].trim().to_string(),
-                            razon_social: cols[2].trim().to_string(),
-                            direccion: cols
-                                .get(3)
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty()),
-                            telefono: cols
-                                .get(4)
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty()),
-                            correo: cols
-                                .get(5)
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty()),
-                        };
-                        if self.db.guardar_cliente(&cli).is_ok() {
-                            count += 1;
-                        }
+                    }
+                    Err(e) => {
+                        self.estado_global = format!("Error importando clientes CSV: {e}");
                     }
                 }
-                self.recargar_catalogos();
-                self.estado_global = format!("Clientes importados desde CSV: {count}");
                 Task::none()
             }
             Message::ProductosCsvImportado(Some(contenido)) => {
-                let mut count = 0usize;
-                for linea in contenido.lines().skip(1) {
-                    let cols: Vec<&str> = linea.split(',').collect();
-                    if cols.len() >= 4 {
-                        let precio = cols[2].trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
-                        let tarifa = match cols[3].trim() {
-                            "0" => TarifaIva::Cero,
-                            "5" => TarifaIva::Cinco,
-                            "8" => TarifaIva::Ocho,
-                            _ => TarifaIva::Quince,
+                match importar_productos_csv(&self.db, &contenido) {
+                    Ok(res) => {
+                        self.recargar_catalogos();
+                        self.estado_global = if res.omitidos > 0 {
+                            format!(
+                                "Productos importados desde CSV: {} (omitidos: {})",
+                                res.importados, res.omitidos
+                            )
+                        } else {
+                            format!("Productos importados desde CSV: {}", res.importados)
                         };
-                        let prod = Producto {
-                            id: None,
-                            codigo_principal: cols[0].trim().to_string(),
-                            codigo_auxiliar: None,
-                            descripcion: cols[1].trim().to_string(),
-                            precio_unitario: precio,
-                            tarifa_iva: tarifa,
-                            activo: true,
-                        };
-                        if self.db.guardar_producto(&prod).is_ok() {
-                            count += 1;
-                        }
+                    }
+                    Err(e) => {
+                        self.estado_global = format!("Error importando productos CSV: {e}");
                     }
                 }
-                self.recargar_catalogos();
-                self.estado_global = format!("Productos importados desde CSV: {count}");
                 Task::none()
             }
             Message::CsvExportado(res) => {
@@ -393,8 +386,19 @@ impl FacturadorApp {
                     self.estado_global = "Firmando comprobante y comunicando con SRI...".to_string();
                     let db = Arc::clone(&self.db);
                     let secretos = Arc::clone(&self.secretos);
+                    let cliente_sri = self.cliente_sri.clone();
                     Task::perform(
-                        emitir_factura_completa(db, secretos, solicitud),
+                        async move {
+                            emitir_factura_completa_con_cliente(
+                                db,
+                                secretos,
+                                solicitud,
+                                &cliente_sri,
+                                Duration::from_secs(2),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())
+                        },
                         Message::EmisionTerminada,
                     )
                 }
@@ -452,12 +456,36 @@ impl FacturadorApp {
                 self.estado_global = "Clave de acceso copiada al portapapeles.".to_string();
                 iced::clipboard::write(clave)
             }
+            HistorialMessage::ReenviarSri(clave) => {
+                self.historial.clave_ocupada = Some(clave.clone());
+                self.estado_global = "Enviando comprobante firmado al SRI...".to_string();
+                let db = Arc::clone(&self.db);
+                let cliente_sri = self.cliente_sri.clone();
+                Task::perform(
+                    async move {
+                        reenviar_factura_al_sri_con_cliente(
+                            db,
+                            clave,
+                            &cliente_sri,
+                            Duration::from_secs(2),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    },
+                    Message::EnvioSriTerminado,
+                )
+            }
             HistorialMessage::ReconsultarSri(clave) => {
                 self.historial.clave_ocupada = Some(clave.clone());
                 self.estado_global = "Consultando autorización en SRI...".to_string();
                 let db = Arc::clone(&self.db);
+                let cliente_sri = self.cliente_sri.clone();
                 Task::perform(
-                    reconsultar_autorizacion_factura(db, clave),
+                    async move {
+                        reconsultar_autorizacion_factura_con_cliente(db, clave, &cliente_sri)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
                     Message::ReconsultaTerminada,
                 )
             }
@@ -481,7 +509,11 @@ impl FacturadorApp {
                 let db = Arc::clone(&self.db);
                 let secretos = Arc::clone(&self.secretos);
                 Task::perform(
-                    reenviar_factura_email(db, secretos, clave, None),
+                    async move {
+                        reenviar_factura_email(db, secretos, clave, None)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
                     Message::ReenvioTerminado,
                 )
             }
@@ -529,20 +561,13 @@ impl FacturadorApp {
                 }
             }
             CatalogosMessage::ExportarClientesCsv => {
-                let mut csv = String::from(
-                    "tipo_id,identificacion,razon_social,direccion,telefono,correo\n",
-                );
-                for c in &self.catalogos.clientes {
-                    csv.push_str(&format!(
-                        "{},{},{},{},{},{}\n",
-                        c.tipo_identificacion.codigo(),
-                        c.identificacion,
-                        c.razon_social.replace(',', " "),
-                        c.direccion.as_deref().unwrap_or("").replace(',', " "),
-                        c.telefono.as_deref().unwrap_or(""),
-                        c.correo.as_deref().unwrap_or("")
-                    ));
-                }
+                let csv = match exportar_clientes_csv(&self.catalogos.clientes) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.estado_global = format!("Error exportando CSV: {e}");
+                        return Task::none();
+                    }
+                };
                 return Task::perform(
                     async move {
                         let file = rfd::AsyncFileDialog::new()
@@ -575,17 +600,13 @@ impl FacturadorApp {
                 );
             }
             CatalogosMessage::ExportarProductosCsv => {
-                let mut csv =
-                    String::from("codigo_principal,descripcion,precio_unitario,tarifa_iva\n");
-                for p in &self.catalogos.productos {
-                    csv.push_str(&format!(
-                        "{},{},{},{}\n",
-                        p.codigo_principal,
-                        p.descripcion.replace(',', " "),
-                        p.precio_unitario,
-                        p.tarifa_iva.porcentaje()
-                    ));
-                }
+                let csv = match exportar_productos_csv(&self.catalogos.productos) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.estado_global = format!("Error exportando CSV: {e}");
+                        return Task::none();
+                    }
+                };
                 return Task::perform(
                     async move {
                         let file = rfd::AsyncFileDialog::new()
@@ -671,7 +692,7 @@ impl FacturadorApp {
                     }
                     Err(e) => {
                         self.config.info_certificado = None;
-                        self.config.mensaje_error = Some(e);
+                        self.config.mensaje_error = Some(e.to_string());
                     }
                 }
                 Task::none()
@@ -940,12 +961,13 @@ fn nav_btn<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::DetalleFactura;
+    use crate::domain::{DetalleFactura, TarifaIva, TipoIdentificacion};
     use crate::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
     use crate::sri::xml::generar_xml_factura;
     use crate::storage::files::RutasApp;
     use crate::storage::models::{ConfigEmisor, ConfigSmtp, EstadoFactura, FacturaRegistro};
     use chrono::NaiveDate;
+    use rust_decimal::Decimal;
     use openssl::asn1::{Asn1Integer, Asn1Time};
     use openssl::bn::BigNum;
     use openssl::hash::MessageDigest;
@@ -1166,6 +1188,16 @@ mod tests {
             nota_correo: None,
         })));
         let _ = app.update(Message::EmisionTerminada(Err("fallo".to_string())));
+        let _ = app.update(Message::EnvioSriTerminado(Ok(ResultadoFlujoEmision {
+            clave_acceso: clave.clone(),
+            numero_factura: "001-001-000000001".to_string(),
+            estado: EstadoFactura::Autorizado,
+            mensajes: vec![],
+            ride_pdf_path: None,
+            correo_enviado: false,
+            nota_correo: None,
+        })));
+        let _ = app.update(Message::EnvioSriTerminado(Err("fallo".to_string())));
         let _ = app.update(Message::ReconsultaTerminada(Ok(ResultadoFlujoEmision {
             clave_acceso: clave.clone(),
             numero_factura: "001-001-000000001".to_string(),
@@ -1232,6 +1264,9 @@ mod tests {
             "no-existe".to_string(),
         )));
         let _ = app.update(Message::Historial(HistorialMessage::CopiarClave(
+            clave.clone(),
+        )));
+        let _ = app.update(Message::Historial(HistorialMessage::ReenviarSri(
             clave.clone(),
         )));
         let _ = app.update(Message::Historial(HistorialMessage::ReconsultarSri(

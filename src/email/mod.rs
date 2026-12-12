@@ -35,6 +35,21 @@ pub struct AdjuntoFacturaEmail<'a> {
     pub ride_pdf: &'a [u8],
 }
 
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn parse_mailbox(nombre: &str, correo: &str) -> Result<Mailbox, EmailError> {
     let addr = correo
         .trim()
@@ -89,12 +104,12 @@ pub fn construir_mensaje_factura(
            </ul>\
            <p>En este correo encontrará adjuntos el archivo <strong>XML autorizado</strong> y su representación impresa <strong>RIDE (PDF)</strong>.</p>\
          </div>",
-        datos.nombre_destinatario,
-        datos.razon_social_emisor,
-        datos.numero_factura,
-        datos.fecha_emision,
-        datos.clave_acceso,
-        datos.importe_total,
+        escape_html(datos.nombre_destinatario),
+        escape_html(datos.razon_social_emisor),
+        escape_html(datos.numero_factura),
+        escape_html(datos.fecha_emision),
+        escape_html(datos.clave_acceso),
+        escape_html(datos.importe_total),
     );
 
     let xml_part = Attachment::new(format!("{}.xml", datos.clave_acceso)).body(
@@ -325,5 +340,47 @@ mod tests {
         ));
 
         server.abort();
+    }
+
+    #[test]
+    fn escapa_html_en_cuerpo_correo() {
+        let cfg = ConfigSmtp {
+            host: "smtp.ejemplo.ec".to_string(),
+            port: 587,
+            usuario: "facturas@ejemplo.ec".to_string(),
+            remitente_nombre: "Empresa A & B".to_string(),
+            remitente_correo: "facturas@ejemplo.ec".to_string(),
+            usar_tls: true,
+            habilitado: true,
+        };
+
+        let msg = construir_mensaje_factura(
+            &cfg,
+            &AdjuntoFacturaEmail {
+                destinatario: "cliente@correo.ec",
+                nombre_destinatario: "Juan <script>alert(1)</script> & Cía",
+                razon_social_emisor: "Comercial \"A & B\" S.A.",
+                numero_factura: "001-001-000000001",
+                clave_acceso: "1212202601179001691900110010010000000011234567811",
+                fecha_emision: "12/12/2026",
+                importe_total: "100.00",
+                xml_autorizado: b"<autorizacion/>",
+                ride_pdf: b"%PDF-1.4",
+            },
+        )
+        .unwrap();
+
+        let raw = String::from_utf8(msg.formatted()).unwrap();
+        let html_section = raw
+            .split("Content-Type: text/html")
+            .nth(1)
+            .expect("debe incluir parte text/html")
+            .split("application/xml")
+            .next()
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(!html_section.contains("<script>"));
+        assert!(html_section.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp;"));
+        assert!(html_section.contains("Comercial &quot;A &amp; B&quot; S.A."));
     }
 }

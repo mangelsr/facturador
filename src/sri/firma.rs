@@ -1,5 +1,6 @@
 //! Firma electrónica XAdES-BES (enveloped) para comprobantes XML del SRI.
 
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
@@ -23,6 +24,15 @@ const ENVELOPED_SIG_URI: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-sig
 const SIGNED_PROPS_TYPE: &str = "http://uri.etsi.org/01903#SignedProperties";
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+static LEGACY_PROVIDER_INIT: Once = Once::new();
+
+fn asegurar_openssl_legacy() {
+    LEGACY_PROVIDER_INIT.call_once(|| {
+        if let Ok(provider) = Provider::try_load(None, "legacy", true) {
+            std::mem::forget(provider);
+        }
+    });
+}
 
 /// Algoritmo de resumen y firma soportado por el validador XAdES-BES del SRI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +76,7 @@ impl CertificadoFirma {
     /// Carga un archivo PKCS#12 (`.p12` / `.pfx`), habilitando el proveedor
     /// `legacy` de OpenSSL cuando el certificado usa cifrados antiguos (RC2/3DES).
     pub fn desde_p12(p12_bytes: &[u8], password: &str) -> Result<Self, SriError> {
-        let _legacy = Provider::try_load(None, "legacy", true);
+        asegurar_openssl_legacy();
         let pkcs12 = Pkcs12::from_der(p12_bytes).map_err(|e| SriError::Pkcs12(e.to_string()))?;
         let parsed = pkcs12
             .parse2(password)
@@ -118,6 +128,8 @@ fn escape_xml_text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn digest_b64(alg: AlgoritmoFirma, data: &[u8]) -> Result<String, SriError> {

@@ -67,6 +67,7 @@ pub enum HistorialMessage {
     Refrescar,
     AbrirRide(String),
     CopiarClave(String),
+    ReenviarSri(String),
     ReconsultarSri(String),
     DuplicarFactura(String),
     ReenviarCorreo(String),
@@ -201,9 +202,24 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
             ]
             .spacing(6);
 
-            if matches!(
+            if matches!(fac.estado, EstadoFactura::Firmado | EstadoFactura::Devuelta) {
+                let mut btn = button(
+                    text(if ocupada {
+                        "Enviando..."
+                    } else {
+                        "Enviar al SRI"
+                    })
+                    .size(12),
+                )
+                .padding([6, 11])
+                .style(secondary_btn_style);
+                if !ocupada {
+                    btn = btn.on_press(HistorialMessage::ReenviarSri(fac.clave_acceso.clone()));
+                }
+                acciones = acciones.push(btn);
+            } else if matches!(
                 fac.estado,
-                EstadoFactura::Recibida | EstadoFactura::Firmado | EstadoFactura::NoAutorizado
+                EstadoFactura::Recibida | EstadoFactura::NoAutorizado
             ) {
                 let mut btn = button(
                     text(if ocupada {
