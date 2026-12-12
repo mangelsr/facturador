@@ -1,0 +1,219 @@
+//! Envío de facturas electrónicas (XML autorizado + RIDE PDF) por correo SMTP.
+
+use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart, header::ContentType};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use thiserror::Error;
+
+use crate::storage::models::ConfigSmtp;
+
+#[derive(Debug, Error)]
+pub enum EmailError {
+    #[error("configuración SMTP deshabilitada o incompleta: {0}")]
+    Configuracion(String),
+
+    #[error("dirección de correo inválida: {0}")]
+    DireccionInvalida(String),
+
+    #[error("error al construir el mensaje MIME: {0}")]
+    Mensaje(String),
+
+    #[error("error al enviar por SMTP: {0}")]
+    Smtp(String),
+}
+
+/// Datos y adjuntos para enviar una factura autorizada al cliente.
+pub struct AdjuntoFacturaEmail<'a> {
+    pub destinatario: &'a str,
+    pub nombre_destinatario: &'a str,
+    pub razon_social_emisor: &'a str,
+    pub numero_factura: &'a str,
+    pub clave_acceso: &'a str,
+    pub fecha_emision: &'a str,
+    pub importe_total: &'a str,
+    pub xml_autorizado: &'a [u8],
+    pub ride_pdf: &'a [u8],
+}
+
+fn parse_mailbox(nombre: &str, correo: &str) -> Result<Mailbox, EmailError> {
+    let addr = correo
+        .trim()
+        .parse()
+        .map_err(|e| EmailError::DireccionInvalida(format!("{correo}: {e}")))?;
+    let name = if nombre.trim().is_empty() {
+        None
+    } else {
+        Some(nombre.trim().to_string())
+    };
+    Ok(Mailbox::new(name, addr))
+}
+
+/// Construye el correo MIME multiparte con cuerpo texto/HTML + XML + RIDE PDF adjuntos.
+pub fn construir_mensaje_factura(
+    cfg: &ConfigSmtp,
+    datos: &AdjuntoFacturaEmail<'_>,
+) -> Result<Message, EmailError> {
+    let from = parse_mailbox(&cfg.remitente_nombre, &cfg.remitente_correo)?;
+    let to = parse_mailbox(datos.nombre_destinatario, datos.destinatario)?;
+
+    let asunto = format!(
+        "Factura Electrónica {} - {}",
+        datos.numero_factura, datos.razon_social_emisor
+    );
+
+    let texto_plano = format!(
+        "Estimado/a {},\n\nAdjuntamos su comprobante electrónico emitido por {}.\n\n\
+         - Factura Nro.: {}\n\
+         - Fecha de emisión: {}\n\
+         - Clave de acceso: {}\n\
+         - Valor total: ${}\n\n\
+         Se incluyen los archivos XML autorizado y RIDE (PDF).\n\nSaludos cordiales.",
+        datos.nombre_destinatario,
+        datos.razon_social_emisor,
+        datos.numero_factura,
+        datos.fecha_emision,
+        datos.clave_acceso,
+        datos.importe_total,
+    );
+
+    let html = format!(
+        "<div style=\"font-family: sans-serif; color: #1f2937;\">\
+           <h2 style=\"color: #1c4d8a;\">Comprobante Electrónico Autorizado</h2>\
+           <p>Estimado/a <strong>{}</strong>,</p>\
+           <p>Adjuntamos su factura electrónica emitida por <strong>{}</strong>:</p>\
+           <ul>\
+             <li><strong>Factura Nro.:</strong> {}</li>\
+             <li><strong>Fecha de emisión:</strong> {}</li>\
+             <li><strong>Clave de acceso:</strong> <code>{}</code></li>\
+             <li><strong>Valor total:</strong> ${}</li>\
+           </ul>\
+           <p>En este correo encontrará adjuntos el archivo <strong>XML autorizado</strong> y su representación impresa <strong>RIDE (PDF)</strong>.</p>\
+         </div>",
+        datos.nombre_destinatario,
+        datos.razon_social_emisor,
+        datos.numero_factura,
+        datos.fecha_emision,
+        datos.clave_acceso,
+        datos.importe_total,
+    );
+
+    let xml_part = Attachment::new(format!("{}.xml", datos.clave_acceso)).body(
+        datos.xml_autorizado.to_vec(),
+        ContentType::parse("application/xml").unwrap(),
+    );
+    let pdf_part = Attachment::new(format!("{}.pdf", datos.clave_acceso)).body(
+        datos.ride_pdf.to_vec(),
+        ContentType::parse("application/pdf").unwrap(),
+    );
+
+    let cuerpo = MultiPart::alternative()
+        .singlepart(SinglePart::plain(texto_plano))
+        .singlepart(SinglePart::html(html));
+
+    let multipart = MultiPart::mixed()
+        .multipart(cuerpo)
+        .singlepart(xml_part)
+        .singlepart(pdf_part);
+
+    Message::builder()
+        .from(from)
+        .to(to)
+        .subject(asunto)
+        .multipart(multipart)
+        .map_err(|e| EmailError::Mensaje(e.to_string()))
+}
+
+fn construir_transporte(
+    cfg: &ConfigSmtp,
+    password: &str,
+) -> Result<AsyncSmtpTransport<Tokio1Executor>, EmailError> {
+    if cfg.host.trim().is_empty() {
+        return Err(EmailError::Configuracion(
+            "el host SMTP no puede estar vacío".to_string(),
+        ));
+    }
+
+    let creds = Credentials::new(cfg.usuario.trim().to_string(), password.to_string());
+    let builder = if cfg.usar_tls && cfg.port == 465 {
+        AsyncSmtpTransport::<Tokio1Executor>::relay(cfg.host.trim())
+            .map_err(|e| EmailError::Smtp(e.to_string()))?
+            .port(cfg.port)
+    } else if cfg.usar_tls {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(cfg.host.trim())
+            .map_err(|e| EmailError::Smtp(e.to_string()))?
+            .port(cfg.port)
+    } else {
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.trim()).port(cfg.port)
+    };
+
+    Ok(builder.credentials(creds).build())
+}
+
+/// Envía una factura electrónica por SMTP de forma asíncrona.
+pub async fn enviar_factura_email(
+    cfg: &ConfigSmtp,
+    password: &str,
+    datos: &AdjuntoFacturaEmail<'_>,
+) -> Result<(), EmailError> {
+    if !cfg.habilitado {
+        return Err(EmailError::Configuracion(
+            "el envío SMTP está deshabilitado en Configuración".to_string(),
+        ));
+    }
+    let mensaje = construir_mensaje_factura(cfg, datos)?;
+    let transporte = construir_transporte(cfg, password)?;
+    transporte
+        .send(mensaje)
+        .await
+        .map_err(|e| EmailError::Smtp(e.to_string()))?;
+    Ok(())
+}
+
+/// Verifica la conectividad y credenciales SMTP sin enviar ningún correo.
+pub async fn probar_conexion_smtp(cfg: &ConfigSmtp, password: &str) -> Result<bool, EmailError> {
+    let transporte = construir_transporte(cfg, password)?;
+    transporte
+        .test_connection()
+        .await
+        .map_err(|e| EmailError::Smtp(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn construye_mime_con_xml_y_pdf_adjuntos() {
+        let cfg = ConfigSmtp {
+            host: "smtp.ejemplo.ec".to_string(),
+            port: 587,
+            usuario: "facturas@ejemplo.ec".to_string(),
+            remitente_nombre: "Mi Empresa S.A.".to_string(),
+            remitente_correo: "facturas@ejemplo.ec".to_string(),
+            usar_tls: true,
+            habilitado: true,
+        };
+
+        let msg = construir_mensaje_factura(
+            &cfg,
+            &AdjuntoFacturaEmail {
+                destinatario: "cliente@correo.ec",
+                nombre_destinatario: "Juan Pérez",
+                razon_social_emisor: "Mi Empresa S.A.",
+                numero_factura: "001-001-000000007",
+                clave_acceso: "1212202601179001691900110010010000000071234567811",
+                fecha_emision: "12/12/2026",
+                importe_total: "257.00",
+                xml_autorizado: b"<autorizacion/>",
+                ride_pdf: b"%PDF-1.4",
+            },
+        )
+        .unwrap();
+
+        let raw = String::from_utf8(msg.formatted()).unwrap();
+        assert!(raw.contains("1212202601179001691900110010010000000071234567811.xml"));
+        assert!(raw.contains("1212202601179001691900110010010000000071234567811.pdf"));
+        assert!(raw.contains("application/xml"));
+        assert!(raw.contains("application/pdf"));
+    }
+}

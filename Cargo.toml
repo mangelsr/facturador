@@ -5,13 +5,17 @@ edition = "2024"
 
 [dependencies]
 base64 = "0.23"
+barcoders = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6.0"
 iced = { version = "0.14", features = ["tokio"] }
 keyring = "4.2"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder", "hostname"] }
+open = "5.4"
 openssl = "0.10"
 oxixml-c14n = "0.1"
 oxixml-dom = "0.1"
+printpdf = { version = "0.13", default-features = false, features = ["png", "jpeg"] }
 quick-xml = "0.42"
 reqwest = "0.13"
 rusqlite = { version = "0.44", features = ["bundled"] }
