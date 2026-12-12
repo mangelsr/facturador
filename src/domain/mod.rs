@@ -281,3 +281,159 @@ pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, Str
         impuestos,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn borrador_base(detalles: Vec<DetalleFactura>) -> FacturaBorrador {
+        FacturaBorrador {
+            ambiente: Ambiente::Produccion,
+            razon_social_emisor: "EMISOR".to_string(),
+            nombre_comercial_emisor: None,
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: "0".repeat(49),
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: "000000001".to_string(),
+            dir_matriz: "Quito".to_string(),
+            dir_establecimiento: "Quito".to_string(),
+            contribuyente_especial: None,
+            obligado_contabilidad: false,
+            contribuyente_rimpe: None,
+            agente_retencion: None,
+            fecha_emision: NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(),
+            tipo_identificacion_comprador: TipoIdentificacion::ConsumidorFinal,
+            razon_social_comprador: "CONSUMIDOR FINAL".to_string(),
+            identificacion_comprador: "9999999999999".to_string(),
+            direccion_comprador: None,
+            correo_comprador: None,
+            propina: Decimal::new(125, 2),
+            formas_pago: vec![FormaPago::default()],
+            detalles,
+            info_adicional: vec![],
+        }
+    }
+
+    #[test]
+    fn cubre_enums_formateo_y_errores_de_totales() {
+        assert_eq!(Ambiente::Pruebas.codigo(), "1");
+        assert_eq!(Ambiente::Produccion.codigo(), "2");
+        assert_eq!(Ambiente::Pruebas.etiqueta(), "PRUEBAS");
+        assert_eq!(Ambiente::Produccion.etiqueta(), "PRODUCCIÓN");
+
+        assert_eq!(TipoIdentificacion::Ruc.codigo(), "04");
+        assert_eq!(TipoIdentificacion::Cedula.codigo(), "05");
+        assert_eq!(TipoIdentificacion::Pasaporte.codigo(), "06");
+        assert_eq!(TipoIdentificacion::ConsumidorFinal.codigo(), "07");
+        assert_eq!(TipoIdentificacion::IdentificacionExterior.codigo(), "08");
+
+        assert_eq!(TarifaIva::Cero.codigo_porcentaje(), "0");
+        assert_eq!(TarifaIva::Quince.codigo_porcentaje(), "4");
+        assert_eq!(TarifaIva::Cinco.codigo_porcentaje(), "5");
+        assert_eq!(TarifaIva::NoObjeto.codigo_porcentaje(), "6");
+        assert_eq!(TarifaIva::Exento.codigo_porcentaje(), "7");
+        assert_eq!(TarifaIva::Ocho.codigo_porcentaje(), "8");
+
+        assert_eq!(TarifaIva::Cero.porcentaje(), Decimal::ZERO);
+        assert_eq!(TarifaIva::NoObjeto.porcentaje(), Decimal::ZERO);
+        assert_eq!(TarifaIva::Exento.porcentaje(), Decimal::ZERO);
+        assert_eq!(TarifaIva::Cinco.porcentaje(), Decimal::from(5));
+        assert_eq!(TarifaIva::Ocho.porcentaje(), Decimal::from(8));
+        assert_eq!(TarifaIva::Quince.porcentaje(), Decimal::from(15));
+
+        assert_eq!(formatear_cantidad_o_precio(Decimal::from(5)), "5.00");
+        assert_eq!(
+            formatear_cantidad_o_precio(Decimal::from_str("5.1").unwrap()),
+            "5.10"
+        );
+        assert_eq!(
+            formatear_cantidad_o_precio(Decimal::from_str("5.1234567").unwrap()),
+            "5.123457"
+        );
+
+        // Detalles vacíos
+        assert!(calcular_totales(&borrador_base(vec![])).is_err());
+
+        // Cantidad <= 0
+        let det_cant_cero = DetalleFactura {
+            codigo_principal: "A".to_string(),
+            codigo_auxiliar: None,
+            descripcion: "Item".to_string(),
+            cantidad: Decimal::ZERO,
+            precio_unitario: Decimal::TEN,
+            descuento: Decimal::ZERO,
+            tarifa_iva: TarifaIva::Cinco,
+        };
+        assert!(calcular_totales(&borrador_base(vec![det_cant_cero])).is_err());
+
+        // Precio o descuento negativo
+        let det_neg = DetalleFactura {
+            codigo_principal: "A".to_string(),
+            codigo_auxiliar: None,
+            descripcion: "Item".to_string(),
+            cantidad: Decimal::ONE,
+            precio_unitario: Decimal::new(-1, 0),
+            descuento: Decimal::ZERO,
+            tarifa_iva: TarifaIva::Ocho,
+        };
+        assert!(calcular_totales(&borrador_base(vec![det_neg])).is_err());
+
+        // Descuento > subtotal
+        let det_desc_excesivo = DetalleFactura {
+            codigo_principal: "A".to_string(),
+            codigo_auxiliar: None,
+            descripcion: "Item".to_string(),
+            cantidad: Decimal::ONE,
+            precio_unitario: Decimal::TEN,
+            descuento: Decimal::from(15),
+            tarifa_iva: TarifaIva::NoObjeto,
+        };
+        assert!(calcular_totales(&borrador_base(vec![det_desc_excesivo])).is_err());
+
+        // Todas las tarifas acumuladas en un borrador válido
+        let tot = calcular_totales(&borrador_base(vec![
+            DetalleFactura {
+                codigo_principal: "1".to_string(),
+                codigo_auxiliar: None,
+                descripcion: "5%".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(100),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::Cinco,
+            },
+            DetalleFactura {
+                codigo_principal: "2".to_string(),
+                codigo_auxiliar: None,
+                descripcion: "8%".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(100),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::Ocho,
+            },
+            DetalleFactura {
+                codigo_principal: "3".to_string(),
+                codigo_auxiliar: None,
+                descripcion: "NoObj".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(50),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::NoObjeto,
+            },
+            DetalleFactura {
+                codigo_principal: "4".to_string(),
+                codigo_auxiliar: None,
+                descripcion: "Exento".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(50),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::Exento,
+            },
+        ]))
+        .unwrap();
+        assert_eq!(tot.total_sin_impuestos, Decimal::from(300));
+        assert_eq!(tot.total_iva, Decimal::from(13));
+        assert_eq!(tot.importe_total, Decimal::new(31425, 2));
+    }
+}

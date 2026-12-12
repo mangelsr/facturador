@@ -525,3 +525,103 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
 
     scrollable(root).height(Length::Fill).into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cubre_validaciones_estado_local_y_vista_config() {
+        let mut st = ConfigState::default();
+
+        // Errores de construcción
+        assert!(st.construir_emisor().is_err());
+        update_config_local(&mut st, ConfigMessage::RucChanged("1790016919001".to_string()));
+        assert!(st.construir_emisor().is_err());
+        update_config_local(
+            &mut st,
+            ConfigMessage::RazonSocialChanged("EMISOR S.A.".to_string()),
+        );
+        assert!(st.construir_emisor().is_err());
+        update_config_local(&mut st, ConfigMessage::DirMatrizChanged("Quito".to_string()));
+        update_config_local(&mut st, ConfigMessage::DirEstabChanged("Quito".to_string()));
+        update_config_local(
+            &mut st,
+            ConfigMessage::NombreComercialChanged("EMISOR".to_string()),
+        );
+        update_config_local(&mut st, ConfigMessage::ObligadoToggled(true));
+        update_config_local(
+            &mut st,
+            ConfigMessage::ContribEspecialChanged("123".to_string()),
+        );
+        update_config_local(&mut st, ConfigMessage::RimpeChanged("RIMPE".to_string()));
+        update_config_local(&mut st, ConfigMessage::AgenteRetChanged("001".to_string()));
+        update_config_local(
+            &mut st,
+            ConfigMessage::AmbienteChanged(OpcionAmbiente(Ambiente::Produccion)),
+        );
+        update_config_local(&mut st, ConfigMessage::EstablecimientoChanged("002".to_string()));
+        update_config_local(&mut st, ConfigMessage::PuntoEmisionChanged("003".to_string()));
+        update_config_local(&mut st, ConfigMessage::SiguienteSecChanged("10".to_string()));
+        update_config_local(&mut st, ConfigMessage::LogoElegido(Some("/tmp/logo.png".to_string())));
+        update_config_local(&mut st, ConfigMessage::P12Elegido(Some("/tmp/cert.p12".to_string())));
+        update_config_local(&mut st, ConfigMessage::P12PasswordChanged("pw".to_string()));
+
+        let emisor = st.construir_emisor().unwrap();
+        assert_eq!(emisor.ambiente, Ambiente::Produccion);
+
+        // SMTP
+        update_config_local(&mut st, ConfigMessage::SmtpPortChanged("no_num".to_string()));
+        assert!(st.construir_smtp().is_err());
+        update_config_local(&mut st, ConfigMessage::SmtpHabilitadoToggled(true));
+        update_config_local(&mut st, ConfigMessage::SmtpHostChanged("smtp.x.ec".to_string()));
+        update_config_local(&mut st, ConfigMessage::SmtpPortChanged("587".to_string()));
+        update_config_local(&mut st, ConfigMessage::SmtpUsuarioChanged("u".to_string()));
+        update_config_local(&mut st, ConfigMessage::SmtpPassChanged("p".to_string()));
+        update_config_local(
+            &mut st,
+            ConfigMessage::SmtpRemitenteNombreChanged("Emp".to_string()),
+        );
+        update_config_local(
+            &mut st,
+            ConfigMessage::SmtpRemitenteCorreoChanged("u@x.ec".to_string()),
+        );
+        update_config_local(&mut st, ConfigMessage::SmtpTlsToggled(false));
+        let smtp = st.construir_smtp().unwrap();
+        assert!(smtp.habilitado);
+
+        // Cargar y mensajes no locales
+        let mut st2 = ConfigState::default();
+        st2.cargar_emisor(&emisor);
+        st2.cargar_smtp(&smtp);
+        assert_eq!(st2.ruc, "1790016919001");
+        assert_eq!(st2.smtp_host, "smtp.x.ec");
+
+        for msg in [
+            ConfigMessage::LogoElegido(None),
+            ConfigMessage::P12Elegido(None),
+            ConfigMessage::SeleccionarLogo,
+            ConfigMessage::SeleccionarP12,
+            ConfigMessage::VerificarYGuardarP12,
+            ConfigMessage::GuardarEmisor,
+            ConfigMessage::GuardarSmtp,
+            ConfigMessage::ProbarSmtp,
+        ] {
+            update_config_local(&mut st2, msg);
+        }
+
+        // Vista en ambos ambientes, con certificado, mensajes y probando_smtp
+        let _ = view_config(&ConfigState::default());
+        st.info_certificado = Some(InfoCertificado {
+            titular: "CN=Test".to_string(),
+            emisor: "CN=CA".to_string(),
+            serial_decimal: "99".to_string(),
+            valido_desde: "2026".to_string(),
+            valido_hasta: "2027".to_string(),
+        });
+        st.probando_smtp = true;
+        st.mensaje_ok = Some("OK".to_string());
+        st.mensaje_error = Some("Err".to_string());
+        let _ = view_config(&st);
+    }
+}

@@ -875,3 +875,124 @@ impl fmt::Display for OpcionProductoCombo {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn cubre_estilos_claro_oscuro_y_opciones_display() {
+        let claro = app_theme(false);
+        let oscuro = app_theme(true);
+        assert!(!is_dark(&claro));
+        assert!(is_dark(&oscuro));
+        assert_eq!(color_blanco(), Color::WHITE);
+
+        for theme in [&claro, &oscuro] {
+            let _ = text_muted_style(theme);
+            let _ = text_primary_style(theme);
+            let _ = text_success_style(theme);
+            let _ = text_warning_style(theme);
+            let _ = text_danger_style(theme);
+
+            let _ = sidebar_style(theme);
+            let _ = sidebar_emisor_box_style(theme);
+            let _ = topbar_style(theme);
+            let _ = footer_style(theme);
+            let _ = card_style(theme);
+            let _ = totals_hero_style(theme);
+            let _ = table_header_style(theme);
+            let _ = step_badge_style(theme);
+            let _ = alert_error_style(theme);
+            let _ = alert_success_style(theme);
+
+            for amb in [Ambiente::Pruebas, Ambiente::Produccion] {
+                let _ = banner_ambiente_style(amb)(theme);
+            }
+            for est in [
+                EstadoFactura::Autorizado,
+                EstadoFactura::Recibida,
+                EstadoFactura::Firmado,
+                EstadoFactura::Devuelta,
+                EstadoFactura::NoAutorizado,
+                EstadoFactura::Borrador,
+            ] {
+                let _ = badge_estado_style(est)(theme);
+            }
+
+            for status in [
+                button::Status::Active,
+                button::Status::Hovered,
+                button::Status::Pressed,
+                button::Status::Disabled,
+            ] {
+                let _ = sidebar_nav_button_style(true)(theme, status);
+                let _ = sidebar_nav_button_style(false)(theme, status);
+                let _ = sidebar_theme_btn_style(theme, status);
+                let _ = primary_btn_style(theme, status);
+                let _ = secondary_btn_style(theme, status);
+                let _ = danger_soft_btn_style(theme, status);
+            }
+
+            for status in [
+                text_input::Status::Active,
+                text_input::Status::Hovered,
+                text_input::Status::Focused {
+                    is_hovered: false,
+                },
+                text_input::Status::Disabled,
+            ] {
+                let _ = input_rounded_style(theme, status);
+            }
+
+            for status in [
+                pick_list::Status::Active,
+                pick_list::Status::Hovered,
+                pick_list::Status::Opened {
+                    is_hovered: false,
+                },
+            ] {
+                let _ = pick_rounded_style(theme, status);
+            }
+        }
+
+        for op in OpcionTipoId::TODAS {
+            assert!(!op.to_string().is_empty());
+        }
+        for op in OpcionTarifaIva::TODAS {
+            assert!(!op.to_string().is_empty());
+        }
+        for op in OpcionAmbiente::TODOS {
+            assert!(!op.to_string().is_empty());
+        }
+        for op in OpcionAlgoritmo::TODOS {
+            assert!(!op.to_string().is_empty());
+        }
+        assert_eq!(OpcionFormaPago::desde_codigo("19").codigo, "19");
+        assert_eq!(OpcionFormaPago::desde_codigo("99").codigo, "01");
+        assert!(!OpcionFormaPago::TODAS[0].to_string().is_empty());
+
+        let cli_op = OpcionClienteCombo(Cliente {
+            id: Some(1),
+            tipo_identificacion: TipoIdentificacion::Cedula,
+            identificacion: "1710034065".to_string(),
+            razon_social: "JUAN".to_string(),
+            direccion: None,
+            telefono: None,
+            correo: None,
+        });
+        assert!(cli_op.to_string().contains("1710034065"));
+
+        let prod_op = OpcionProductoCombo(Producto {
+            id: Some(1),
+            codigo_principal: "P1".to_string(),
+            codigo_auxiliar: None,
+            descripcion: "Prod".to_string(),
+            precio_unitario: Decimal::TEN,
+            tarifa_iva: TarifaIva::Quince,
+            activo: true,
+        });
+        assert!(prod_op.to_string().contains("P1"));
+    }
+}

@@ -486,3 +486,122 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
     .height(Length::Fill)
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cubre_validaciones_estado_local_y_vistas_catalogos() {
+        let mut st = CatalogosState::default();
+
+        // Errores cliente
+        assert!(st.construir_cliente().is_err());
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ClienteTipoChanged(OpcionTipoId(TipoIdentificacion::Cedula)),
+        );
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ClienteIdentChanged("1710034065".to_string()),
+        );
+        assert!(st.construir_cliente().is_err()); // razón vacía
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ClienteRazonChanged("JUAN PEREZ".to_string()),
+        );
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ClienteDirChanged("Quito".to_string()),
+        );
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ClienteTelChanged("0999".to_string()),
+        );
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ClienteCorreoChanged("j@e.ec".to_string()),
+        );
+        let cli = st.construir_cliente().unwrap();
+        assert_eq!(cli.razon_social, "JUAN PEREZ");
+
+        // Errores producto
+        assert!(st.construir_producto().is_err());
+        update_catalogos_local(&mut st, CatalogosMessage::ProdCodigoChanged("P1".to_string()));
+        assert!(st.construir_producto().is_err());
+        update_catalogos_local(&mut st, CatalogosMessage::ProdDescChanged("Desc".to_string()));
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ProdPrecioChanged("mal".to_string()),
+        );
+        assert!(st.construir_producto().is_err());
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ProdPrecioChanged("-5".to_string()),
+        );
+        assert!(st.construir_producto().is_err());
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ProdPrecioChanged("12.50".to_string()),
+        );
+        update_catalogos_local(&mut st, CatalogosMessage::ProdAuxChanged("A1".to_string()));
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::ProdTarifaChanged(OpcionTarifaIva(TarifaIva::Cero)),
+        );
+        let prod = st.construir_producto().unwrap();
+        assert_eq!(prod.codigo_principal, "P1");
+
+        // Editar y limpiar
+        st.clientes = vec![Cliente { id: Some(1), ..cli }];
+        st.productos = vec![Producto { id: Some(1), ..prod }];
+        update_catalogos_local(&mut st, CatalogosMessage::LimpiarFormCliente);
+        update_catalogos_local(&mut st, CatalogosMessage::LimpiarFormProducto);
+        update_catalogos_local(&mut st, CatalogosMessage::EditarCliente(0));
+        update_catalogos_local(&mut st, CatalogosMessage::EditarProducto(0));
+        assert_eq!(st.cli_ident, "1710034065");
+        assert_eq!(st.prod_codigo, "P1");
+
+        // Mensajes no locales no alteran estado
+        for msg in [
+            CatalogosMessage::GuardarCliente,
+            CatalogosMessage::EliminarCliente(1),
+            CatalogosMessage::ExportarClientesCsv,
+            CatalogosMessage::ImportarClientesCsv,
+            CatalogosMessage::GuardarProducto,
+            CatalogosMessage::EliminarProducto(1),
+            CatalogosMessage::ExportarProductosCsv,
+            CatalogosMessage::ImportarProductosCsv,
+        ] {
+            update_catalogos_local(&mut st, msg);
+        }
+
+        // Vistas en ambos sub-tabs con filtros y error
+        st.error_form = Some("Error de prueba".to_string());
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::BuscarClientesChanged("NO_MATCH".to_string()),
+        );
+        let _ = view_catalogos(&st);
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::BuscarClientesChanged("".to_string()),
+        );
+        let _ = view_catalogos(&st);
+
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::CambiarSubTab(SubTabCatalogo::Productos),
+        );
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::BuscarProductosChanged("NO_MATCH".to_string()),
+        );
+        let _ = view_catalogos(&st);
+        update_catalogos_local(
+            &mut st,
+            CatalogosMessage::BuscarProductosChanged("".to_string()),
+        );
+        let _ = view_catalogos(&st);
+    }
+}

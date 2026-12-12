@@ -76,6 +76,8 @@ pub struct ResultadoEmisionSri {
 #[derive(Debug, Clone)]
 pub struct ClienteSri {
     http: Client,
+    url_recepcion_override: Option<String>,
+    url_autorizacion_override: Option<String>,
 }
 
 impl ClienteSri {
@@ -85,7 +87,22 @@ impl ClienteSri {
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| SriError::Http(e.to_string()))?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            url_recepcion_override: None,
+            url_autorizacion_override: None,
+        })
+    }
+
+    /// Crea un cliente apuntando a URLs explícitas (útil para pruebas locales o proxies).
+    pub fn con_endpoints(
+        url_recepcion: impl Into<String>,
+        url_autorizacion: impl Into<String>,
+    ) -> Result<Self, SriError> {
+        let mut cliente = Self::nuevo()?;
+        cliente.url_recepcion_override = Some(url_recepcion.into());
+        cliente.url_autorizacion_override = Some(url_autorizacion.into());
+        Ok(cliente)
     }
 
     pub fn url_recepcion(ambiente: Ambiente) -> &'static str {
@@ -170,7 +187,11 @@ impl ClienteSri {
         xml_firmado: &str,
     ) -> Result<RespuestaRecepcion, SriError> {
         let sobre = Self::construir_sobre_recepcion(xml_firmado);
-        let resp_xml = self.post_soap(Self::url_recepcion(ambiente), sobre).await?;
+        let url = self
+            .url_recepcion_override
+            .as_deref()
+            .unwrap_or_else(|| Self::url_recepcion(ambiente));
+        let resp_xml = self.post_soap(url, sobre).await?;
         parsear_respuesta_recepcion(&resp_xml)
     }
 
@@ -181,9 +202,11 @@ impl ClienteSri {
         clave_acceso: &str,
     ) -> Result<RespuestaAutorizacion, SriError> {
         let sobre = Self::construir_sobre_autorizacion(clave_acceso);
-        let resp_xml = self
-            .post_soap(Self::url_autorizacion(ambiente), sobre)
-            .await?;
+        let url = self
+            .url_autorizacion_override
+            .as_deref()
+            .unwrap_or_else(|| Self::url_autorizacion(ambiente));
+        let resp_xml = self.post_soap(url, sobre).await?;
         parsear_respuesta_autorizacion(&resp_xml)
     }
 
@@ -471,5 +494,165 @@ mod tests {
 
         let en_proc = parsear_respuesta_autorizacion(xml_vacio).unwrap();
         assert_eq!(en_proc.estado, EstadoAutorizacion::EnProceso);
+    }
+
+    #[tokio::test]
+    async fn cubre_errores_parseo_urls_y_flujo_http_soap_local() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        assert_eq!(ClienteSri::url_recepcion(Ambiente::Pruebas), URL_RECEPCION_PRUEBAS);
+        assert_eq!(ClienteSri::url_recepcion(Ambiente::Produccion), URL_RECEPCION_PRODUCCION);
+        assert_eq!(ClienteSri::url_autorizacion(Ambiente::Pruebas), URL_AUTORIZACION_PRUEBAS);
+        assert_eq!(ClienteSri::url_autorizacion(Ambiente::Produccion), URL_AUTORIZACION_PRODUCCION);
+
+        // Errores de parseo
+        assert!(parsear_respuesta_recepcion("").is_err());
+        assert!(parsear_respuesta_autorizacion("").is_err());
+        assert!(parsear_respuesta_recepcion("<root/>").is_err());
+        assert!(parsear_respuesta_recepcion("<soap><Fault><faultstring>Fallo X</faultstring></Fault></soap>").is_err());
+        assert!(parsear_respuesta_autorizacion("<soap><Fault/></soap>").is_err());
+        assert!(parsear_respuesta_autorizacion("<RespuestaAutorizacionComprobante><autorizacion/></RespuestaAutorizacionComprobante>").is_err());
+
+        // Estados alternativos y mensajes anidados/vacíos
+        let rec_otro = parsear_respuesta_recepcion(
+            "<RespuestaRecepcionComprobante><estado>EXTRA</estado><mensajes><mensaje><mensaje>ignorado</mensaje></mensaje></mensajes></RespuestaRecepcionComprobante>",
+        )
+        .unwrap();
+        assert_eq!(rec_otro.estado, EstadoRecepcion::Otro("EXTRA".to_string()));
+        assert!(rec_otro.mensajes.is_empty());
+
+        let auth_no = parsear_respuesta_autorizacion(
+            "<RespuestaAutorizacionComprobante><autorizacion><estado>NO AUTORIZADO</estado></autorizacion></RespuestaAutorizacionComprobante>",
+        )
+        .unwrap();
+        assert_eq!(auth_no.estado, EstadoAutorizacion::NoAutorizado);
+
+        let auth_ppr = parsear_respuesta_autorizacion(
+            "<RespuestaAutorizacionComprobante><autorizacion><estado>PPR</estado></autorizacion></RespuestaAutorizacionComprobante>",
+        )
+        .unwrap();
+        assert_eq!(auth_ppr.estado, EstadoAutorizacion::EnProceso);
+
+        let auth_otro = parsear_respuesta_autorizacion(
+            "<RespuestaAutorizacionComprobante><autorizacion><estado>OTRO_EST</estado></autorizacion></RespuestaAutorizacionComprobante>",
+        )
+        .unwrap();
+        assert_eq!(auth_otro.estado, EstadoAutorizacion::Otro("OTRO_EST".to_string()));
+
+        // Servidor HTTP mock para probar enviar_recepcion, consultar_autorizacion y emitir_y_autorizar
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let auth_calls = Arc::new(AtomicUsize::new(0));
+        let auth_calls_srv = Arc::clone(&auth_calls);
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..5 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let auth_calls_srv = Arc::clone(&auth_calls_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0_u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (status, body) = if req.contains("POST /err500") {
+                        ("500 Internal Server Error", "Fallo del servidor".to_string())
+                    } else if req.contains("POST /rec_dev") {
+                        (
+                            "200 OK",
+                            "<RespuestaRecepcionComprobante><estado>DEVUELTA</estado></RespuestaRecepcionComprobante>"
+                                .to_string(),
+                        )
+                    } else if req.contains("POST /rec_ok") {
+                        (
+                            "200 OK",
+                            "<RespuestaRecepcionComprobante><estado>RECIBIDA</estado></RespuestaRecepcionComprobante>"
+                                .to_string(),
+                        )
+                    } else if req.contains("POST /auth") {
+                        let c = auth_calls_srv.fetch_add(1, Ordering::SeqCst);
+                        if c == 0 {
+                            (
+                                "200 OK",
+                                "<RespuestaAutorizacionComprobante><autorizacion><estado>EN PROCESO</estado></autorizacion></RespuestaAutorizacionComprobante>"
+                                    .to_string(),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                "<RespuestaAutorizacionComprobante><autorizacion><estado>AUTORIZADO</estado><numeroAutorizacion>123</numeroAutorizacion></autorizacion></RespuestaAutorizacionComprobante>"
+                                    .to_string(),
+                            )
+                        }
+                    } else {
+                        ("404 Not Found", "no".to_string())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        // 1. Error HTTP 500
+        let cli_err = ClienteSri::con_endpoints(
+            format!("http://{addr}/err500"),
+            format!("http://{addr}/auth"),
+        )
+        .unwrap();
+        assert!(matches!(
+            cli_err.enviar_recepcion(Ambiente::Pruebas, "<factura/>").await,
+            Err(SriError::Http(_))
+        ));
+
+        // 2. Recepción DEVUELTA (corta sin consultar autorización)
+        let cli_dev = ClienteSri::con_endpoints(
+            format!("http://{addr}/rec_dev"),
+            format!("http://{addr}/auth"),
+        )
+        .unwrap();
+        let res_dev = cli_dev
+            .emitir_y_autorizar(Ambiente::Pruebas, "<factura/>", "123", 2, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(res_dev.recepcion.estado, EstadoRecepcion::Devuelta);
+        assert!(res_dev.autorizacion.is_none());
+
+        // 3. Recepción RECIBIDA + 1 intento EN PROCESO + 2.º intento AUTORIZADO
+        let cli_ok = ClienteSri::con_endpoints(
+            format!("http://{addr}/rec_ok"),
+            format!("http://{addr}/auth"),
+        )
+        .unwrap();
+        let res_ok = cli_ok
+            .emitir_y_autorizar(
+                Ambiente::Produccion,
+                "<factura/>",
+                "123",
+                3,
+                Duration::from_millis(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_ok.recepcion.estado, EstadoRecepcion::Recibida);
+        assert_eq!(
+            res_ok.autorizacion.unwrap().estado,
+            EstadoAutorizacion::Autorizado
+        );
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 2);
+
+        // 4. Error de conexión en puerto cerrado
+        let cli_conn_err = ClienteSri::con_endpoints("http://127.0.0.1:1/r", "http://127.0.0.1:1/a").unwrap();
+        assert!(matches!(
+            cli_conn_err.consultar_autorizacion(Ambiente::Pruebas, "123").await,
+            Err(SriError::Http(_))
+        ));
+
+        srv.abort();
     }
 }

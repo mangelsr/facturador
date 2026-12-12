@@ -847,4 +847,94 @@ mod tests {
         let parsed = PdfDocument::parse(&bytes, &Default::default(), &mut Vec::new()).unwrap();
         assert_eq!(parsed.page_count(), 1);
     }
+
+    #[test]
+    fn cubre_logo_multipagina_todas_tarifas_pagos_y_errores_ride() {
+        // PNG mínimo válido 1x1 RGB
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let dir = std::env::temp_dir().join(format!("facturador_ride_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let logo_path = dir.join("logo.png");
+        fs::write(&logo_path, PNG_1X1).unwrap();
+
+        let mut factura = factura_demo_ride();
+        factura.ambiente = Ambiente::Produccion;
+        factura.contribuyente_especial = Some("999".to_string());
+        factura.agente_retencion = Some("123".to_string());
+        factura.clave_acceso = "NO-49-DIGITOS".to_string(); // cubre fallback Set B de Code128
+        factura.formas_pago.clear(); // cubre fallback de formas de pago vacías
+        factura.detalles.clear();
+
+        // 34 líneas con palabra larga y todas las tarifas para forzar salto de página y resumen en nueva página
+        let tarifas = [
+            TarifaIva::Quince,
+            TarifaIva::Cinco,
+            TarifaIva::Ocho,
+            TarifaIva::Cero,
+            TarifaIva::NoObjeto,
+            TarifaIva::Exento,
+        ];
+        for i in 0..34 {
+            factura.detalles.push(DetalleFactura {
+                codigo_principal: format!("P-{i:02}"),
+                codigo_auxiliar: None,
+                descripcion: if i == 0 {
+                    "PalabraSuperLargaSinEspaciosParaProbarWrapAutomaticoEnRidePdf".to_string()
+                } else {
+                    format!("Item #{i} con descripción suficientemente larga para envolver en varias líneas del PDF")
+                },
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(10),
+                descuento: Decimal::ZERO,
+                tarifa_iva: tarifas[i % tarifas.len()],
+            });
+        }
+
+        let rutas = RutasApp::en_directorio(&dir).unwrap();
+        let pdf_path = generar_y_guardar_ride(
+            &rutas,
+            &DatosRide {
+                factura: &factura,
+                numero_autorizacion: None,
+                fecha_autorizacion: None,
+                logo_path: Some(&logo_path),
+            },
+        )
+        .unwrap();
+        assert!(pdf_path.exists());
+        let saved = fs::read(&pdf_path).unwrap();
+        let parsed = PdfDocument::parse(&saved, &Default::default(), &mut Vec::new()).unwrap();
+        assert!(parsed.page_count() >= 2);
+
+        // Cubrir todos los códigos de forma de pago y wrap_text vacío
+        for cod in ["01", "15", "16", "17", "18", "19", "20", "21", "99"] {
+            assert!(!descripcion_forma_pago(cod).is_empty());
+        }
+        assert_eq!(wrap_text("   ", 20), vec![""]);
+
+        // Errores: factura sin detalles y abrir PDF inexistente
+        factura.detalles.clear();
+        assert!(matches!(
+            generar_ride_pdf(&DatosRide {
+                factura: &factura,
+                numero_autorizacion: None,
+                fecha_autorizacion: None,
+                logo_path: None,
+            }),
+            Err(RideError::DatosInvalidos(_))
+        ));
+        assert!(matches!(
+            abrir_pdf_en_visor(&dir.join("no_existe.pdf")),
+            Err(RideError::Io(_))
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

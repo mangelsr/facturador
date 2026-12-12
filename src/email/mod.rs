@@ -216,4 +216,114 @@ mod tests {
         assert!(raw.contains("application/xml"));
         assert!(raw.contains("application/pdf"));
     }
+
+    #[tokio::test]
+    async fn cubre_validaciones_transporte_y_servidor_smtp_simulado() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let mut cfg = ConfigSmtp {
+            host: "smtp.ejemplo.ec".to_string(),
+            port: 465,
+            usuario: "user@ejemplo.ec".to_string(),
+            remitente_nombre: "".to_string(),
+            remitente_correo: "no-es-correo".to_string(),
+            usar_tls: true,
+            habilitado: false,
+        };
+        let adj = AdjuntoFacturaEmail {
+            destinatario: "cliente@correo.ec",
+            nombre_destinatario: "",
+            razon_social_emisor: "Empresa",
+            numero_factura: "001-001-000000001",
+            clave_acceso: "123",
+            fecha_emision: "12/12/2026",
+            importe_total: "10.00",
+            xml_autorizado: b"<xml/>",
+            ride_pdf: b"%PDF",
+        };
+
+        // 1. SMTP deshabilitado
+        assert!(matches!(
+            enviar_factura_email(&cfg, "pw", &adj).await,
+            Err(EmailError::Configuracion(_))
+        ));
+
+        // 2. Dirección inválida
+        cfg.habilitado = true;
+        assert!(matches!(
+            construir_mensaje_factura(&cfg, &adj),
+            Err(EmailError::DireccionInvalida(_))
+        ));
+        cfg.remitente_correo = "from@ejemplo.ec".to_string();
+
+        // 3. Construcción de transportes TLS 465, STARTTLS 587 y host vacío
+        assert!(construir_transporte(&cfg, "pw").is_ok());
+        cfg.port = 587;
+        assert!(construir_transporte(&cfg, "pw").is_ok());
+        cfg.host = "   ".to_string();
+        assert!(matches!(
+            probar_conexion_smtp(&cfg, "pw").await,
+            Err(EmailError::Configuracion(_))
+        ));
+
+        // 4. Servidor SMTP simulado en TCP plano (sin TLS)
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let (r, mut w) = sock.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    let _ = w.write_all(b"220 mock.smtp ESMTP\r\n").await;
+                    let mut in_data = false;
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if in_data {
+                            if line == "." {
+                                in_data = false;
+                                let _ = w.write_all(b"250 OK queued\r\n").await;
+                            }
+                            continue;
+                        }
+                        let upper = line.to_ascii_uppercase();
+                        if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                            let _ = w.write_all(b"250-mock.smtp\r\n250 AUTH PLAIN LOGIN\r\n").await;
+                        } else if upper.starts_with("AUTH") {
+                            let _ = w.write_all(b"235 Authentication successful\r\n").await;
+                        } else if upper.starts_with("MAIL FROM") || upper.starts_with("RCPT TO") || upper.starts_with("NOOP") {
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        } else if upper.starts_with("DATA") {
+                            in_data = true;
+                            let _ = w.write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n").await;
+                        } else if upper.starts_with("QUIT") {
+                            let _ = w.write_all(b"221 Bye\r\n").await;
+                            break;
+                        } else {
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        cfg.host = addr.ip().to_string();
+        cfg.port = addr.port();
+        cfg.usar_tls = false;
+
+        assert!(probar_conexion_smtp(&cfg, "pw").await.unwrap());
+        enviar_factura_email(&cfg, "pw", &adj).await.unwrap();
+
+        // 5. Error de conexión SMTP en puerto cerrado
+        cfg.port = 1;
+        assert!(matches!(
+            probar_conexion_smtp(&cfg, "pw").await,
+            Err(EmailError::Smtp(_))
+        ));
+
+        server.abort();
+    }
 }

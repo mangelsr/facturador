@@ -606,4 +606,91 @@ mod tests {
             verificar_firma_local(&xml_firmado, alg).unwrap();
         }
     }
+
+    #[test]
+    fn cubre_errores_pkcs12_estructura_y_firma_alterada() {
+        assert!(matches!(
+            CertificadoFirma::desde_p12(b"basura", "123"),
+            Err(SriError::Pkcs12(_))
+        ));
+        let p12_bytes = crear_p12_prueba("clave-real");
+        assert!(matches!(
+            CertificadoFirma::desde_p12(&p12_bytes, "clave-mala"),
+            Err(SriError::Pkcs12(_))
+        ));
+
+        let cert_firma = CertificadoFirma::desde_p12(&p12_bytes, "clave-real").unwrap();
+        assert!(cert_firma.issuer_rfc2253().unwrap().contains("CN=USUARIO PRUEBA"));
+        assert_eq!(escape_xml_text("A & B < C > D"), "A &amp; B &lt; C &gt; D");
+
+        // XML inválido o sin atributo id="comprobante"
+        assert!(matches!(
+            firmar_xml_xades_bes("<no_cerrado>", &cert_firma, AlgoritmoFirma::Sha256),
+            Err(SriError::XmlDom(_))
+        ));
+        assert!(matches!(
+            firmar_xml_xades_bes("<factura/>", &cert_firma, AlgoritmoFirma::Sha256),
+            Err(SriError::EstructuraFirmaInvalida(_))
+        ));
+        assert!(matches!(
+            inject_before_closing_root("<factura/>", "<sig/>"),
+            Err(SriError::EstructuraFirmaInvalida(_))
+        ));
+
+        let xml_base = generar_xml_factura(&factura_ejemplo()).unwrap();
+        let xml_firmado =
+            firmar_xml_xades_bes(&xml_base, &cert_firma, AlgoritmoFirma::Sha256).unwrap();
+
+        // Alterar texto del comprobante -> cambia #comprobante o SignatureValue
+        let alterado_doc = xml_firmado.replace("JUAN PEREZ", "OTRO NOMBRE");
+        assert!(verificar_firma_local(&alterado_doc, AlgoritmoFirma::Sha256).is_err());
+
+        // Alterar SignatureValue directamente -> falla verify
+        let sv_start = xml_firmado.find("<ds:SignatureValue").unwrap();
+        let sv_gt = xml_firmado[sv_start..].find('>').unwrap() + sv_start + 1;
+        let sv_end = xml_firmado[sv_gt..].find("</ds:SignatureValue>").unwrap() + sv_gt;
+        let mut sv_alterado = xml_firmado.clone();
+        sv_alterado.replace_range(sv_gt..sv_end, &BASE64.encode(b"firma-falsa"));
+        assert!(verificar_firma_local(&sv_alterado, AlgoritmoFirma::Sha256).is_err());
+
+        // Base64 inválido en certificado y SignatureValue
+        let bad_cert = xml_firmado.replace(
+            "<ds:X509Certificate>",
+            "<ds:X509Certificate>***",
+        );
+        assert!(verificar_firma_local(&bad_cert, AlgoritmoFirma::Sha256).is_err());
+
+        let mut sv_bad_b64 = xml_firmado.clone();
+        sv_bad_b64.replace_range(sv_gt..sv_end, "***not-b64***");
+        assert!(verificar_firma_local(&sv_bad_b64, AlgoritmoFirma::Sha256).is_err());
+
+        // Alterar #SignedProperties y #KeyInfo sin invalidar su XML (cambia su digest respecto a SignedInfo)
+        let sp_alt = xml_firmado.replace("text/xml", "application/xml");
+        assert!(verificar_firma_local(&sp_alt, AlgoritmoFirma::Sha256).is_err());
+        let ki_alt = xml_firmado.replace("<ds:RSAKeyValue>", "<ds:RSAKeyValue Id=\"k\">");
+        assert!(verificar_firma_local(&ki_alt, AlgoritmoFirma::Sha256).is_err());
+
+        // Reference sin DigestValue / documento sin nodos requeridos
+        let no_dv = xml_firmado.replace("<ds:DigestValue>", "<ds:Otro>");
+        let no_dv = no_dv.replace("</ds:DigestValue>", "</ds:Otro>");
+        assert!(verificar_firma_local(&no_dv, AlgoritmoFirma::Sha256).is_err());
+        assert!(find_first_element_ns(&build::parse_str("<a/>").unwrap(), None, "b").is_err());
+
+        // Certificado con clave EC (no RSA) -> rsa_key_value_xml devuelve vacío
+        let ec_group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap();
+        let ec_key = openssl::ec::EcKey::generate(&ec_group).unwrap();
+        let ec_pkey = PKey::from_ec_key(ec_key).unwrap();
+        let mut nb = X509NameBuilder::new().unwrap();
+        nb.append_entry_by_text("CN", "EC").unwrap();
+        let ec_name = nb.build();
+        let mut xb = X509::builder().unwrap();
+        xb.set_subject_name(&ec_name).unwrap();
+        xb.set_issuer_name(&ec_name).unwrap();
+        xb.set_pubkey(&ec_pkey).unwrap();
+        xb.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        xb.set_not_after(&Asn1Time::days_from_now(30).unwrap()).unwrap();
+        xb.sign(&ec_pkey, MessageDigest::sha256()).unwrap();
+        let ec_cert = xb.build();
+        assert_eq!(rsa_key_value_xml(&ec_cert).unwrap(), "");
+    }
 }

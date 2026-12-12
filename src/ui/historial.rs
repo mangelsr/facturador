@@ -307,3 +307,79 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
     .height(Length::Fill)
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Ambiente;
+    use crate::storage::models::MensajeSriGuardado;
+    use chrono::NaiveDate;
+
+    fn factura_reg(clave: &str, estado: EstadoFactura, correo_enviado: bool) -> FacturaRegistro {
+        FacturaRegistro {
+            id: Some(1),
+            clave_acceso: clave.to_string(),
+            ambiente: Ambiente::Pruebas,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: "000000001".to_string(),
+            fecha_emision: NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(),
+            cliente_id: None,
+            cliente_identificacion: "1710034065".to_string(),
+            cliente_razon_social: "JUAN PEREZ".to_string(),
+            total_sin_impuestos: Decimal::from(100),
+            total_descuento: Decimal::ZERO,
+            total_iva: Decimal::from(15),
+            importe_total: Decimal::from(115),
+            estado,
+            numero_autorizacion: None,
+            fecha_autorizacion: None,
+            mensajes_sri: vec![
+                MensajeSriGuardado {
+                    identificador: "0".to_string(),
+                    mensaje: "OK".to_string(),
+                    informacion_adicional: Some("Extra".to_string()),
+                    tipo: "INFO".to_string(),
+                },
+                MensajeSriGuardado {
+                    identificador: "1".to_string(),
+                    mensaje: "Sin extra".to_string(),
+                    informacion_adicional: None,
+                    tipo: "WARN".to_string(),
+                },
+            ],
+            xml_sin_firmar_path: None,
+            xml_firmado_path: None,
+            xml_autorizado_path: None,
+            ride_pdf_path: None,
+            correo_enviado,
+        }
+    }
+
+    #[test]
+    fn cubre_opciones_filtro_y_renderizado_historial() {
+        for op in OpcionFiltroEstado::TODAS {
+            let _ = op.to_estado();
+            assert!(!op.to_string().is_empty());
+        }
+
+        // Lista vacía
+        let mut st = HistorialState::default();
+        let _ = view_historial(&st);
+
+        // Lista con varios estados y clave ocupada
+        st.facturas = vec![
+            factura_reg("CLAVE-1", EstadoFactura::Autorizado, false),
+            factura_reg("CLAVE-2", EstadoFactura::Autorizado, true),
+            factura_reg("CLAVE-3", EstadoFactura::Recibida, false),
+            factura_reg("CLAVE-4", EstadoFactura::Firmado, false),
+            factura_reg("CLAVE-5", EstadoFactura::NoAutorizado, false),
+            factura_reg("CLAVE-6", EstadoFactura::Devuelta, false),
+        ];
+        st.clave_ocupada = Some("CLAVE-1".to_string());
+        let _ = view_historial(&st);
+
+        st.clave_ocupada = Some("CLAVE-3".to_string());
+        let _ = view_historial(&st);
+    }
+}

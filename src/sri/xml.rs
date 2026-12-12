@@ -371,4 +371,94 @@ mod tests {
         assert!(xml.contains("<precioUnitario>33.3333</precioUnitario>"));
         assert!(xml.contains("<contribuyenteRimpe>CONTRIBUYENTE RÉGIMEN RIMPE</contribuyenteRimpe>"));
     }
+
+    #[test]
+    fn serializa_campos_opcionales_y_valida_errores_xml() {
+        let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let clave = generar_clave_acceso(&DatosClaveAcceso {
+            fecha_emision: fecha,
+            codigo_documento: "01".to_string(),
+            ruc_emisor: "1790016919001".to_string(),
+            ambiente: Ambiente::Produccion,
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            secuencial: 7,
+            codigo_numerico: "87654321".to_string(),
+        })
+        .unwrap();
+
+        let mut factura = FacturaBorrador {
+            ambiente: Ambiente::Produccion,
+            razon_social_emisor: "EMISOR COMPACTO S.A.".to_string(),
+            nombre_comercial_emisor: Some("   ".to_string()),
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: clave,
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            secuencial: "000000007".to_string(),
+            dir_matriz: "Guayaquil".to_string(),
+            dir_establecimiento: "Guayaquil".to_string(),
+            contribuyente_especial: Some("1234".to_string()),
+            obligado_contabilidad: false,
+            contribuyente_rimpe: None,
+            agente_retencion: Some("00000001".to_string()),
+            fecha_emision: fecha,
+            tipo_identificacion_comprador: TipoIdentificacion::Ruc,
+            razon_social_comprador: "COMPRADOR S.A.".to_string(),
+            identificacion_comprador: "1790016919001".to_string(),
+            direccion_comprador: Some("Av. 9 de Octubre".to_string()),
+            correo_comprador: None,
+            propina: Decimal::ZERO,
+            formas_pago: vec![FormaPago {
+                codigo: "19".to_string(),
+                total: Some(Decimal::from(105)),
+                plazo: 30,
+                unidad_tiempo: "dias".to_string(),
+            }],
+            detalles: vec![DetalleFactura {
+                codigo_principal: "P1".to_string(),
+                codigo_auxiliar: Some("AUX".to_string()),
+                descripcion: "Producto 5%".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(100),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::Cinco,
+            }],
+            info_adicional: vec![CampoAdicional {
+                nombre: "".to_string(),
+                valor: "ignorado".to_string(),
+            }],
+        };
+
+        let xml = generar_xml_factura(&factura).unwrap();
+        assert!(xml.contains("<obligadoContabilidad>NO</obligadoContabilidad>"));
+        assert!(xml.contains("<contribuyenteEspecial>1234</contribuyenteEspecial>"));
+        assert!(xml.contains("<agenteRetencion>00000001</agenteRetencion>"));
+        assert!(xml.contains("<direccionComprador>Av. 9 de Octubre</direccionComprador>"));
+        assert!(xml.contains("<codigoAuxiliar>AUX</codigoAuxiliar>"));
+        assert!(xml.contains("<formaPago>19</formaPago>"));
+        assert!(!xml.contains("<nombreComercial>"));
+        assert!(!xml.contains("<infoAdicional>"));
+
+        // Errores de validación
+        factura.ruc_emisor = "123".to_string();
+        assert!(matches!(
+            generar_xml_factura(&factura),
+            Err(SriError::ValidacionFactura(_))
+        ));
+        factura.ruc_emisor = "1790016919001".to_string();
+
+        factura.identificacion_comprador = "mal".to_string();
+        assert!(matches!(
+            generar_xml_factura(&factura),
+            Err(SriError::ValidacionFactura(_))
+        ));
+        factura.identificacion_comprador = "1790016919001".to_string();
+
+        factura.clave_acceso = "123".to_string();
+        assert!(matches!(
+            generar_xml_factura(&factura),
+            Err(SriError::ClaveAccesoInvalida(_))
+        ));
+    }
 }

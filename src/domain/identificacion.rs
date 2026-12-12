@@ -225,4 +225,84 @@ mod tests {
             Err(IdentificacionError::TercerDigitoInvalido(7))
         );
     }
+
+    #[test]
+    fn cubre_todos_los_errores_y_casos_especiales_identificacion() {
+        // Vacía y con espacios
+        assert_eq!(
+            validar_identificacion(TipoIdentificacion::Cedula, "   "),
+            Err(IdentificacionError::Vacia)
+        );
+        // Longitud y caracteres no numéricos en cédula
+        assert_eq!(validar_cedula("123"), Err(IdentificacionError::LongitudCedula));
+        assert_eq!(validar_cedula("171003406A"), Err(IdentificacionError::LongitudCedula));
+        // Tercer dígito > 5 en cédula
+        assert_eq!(
+            validar_cedula("1760034065"),
+            Err(IdentificacionError::TercerDigitoInvalido(6))
+        );
+        // Provincia 30 (ecuatorianos en el exterior) válida
+        let ced_ext = construir_cedula("301003406");
+        assert!(validar_identificacion(TipoIdentificacion::Cedula, &ced_ext).is_ok());
+
+        // Longitud y caracteres no numéricos en RUC
+        assert_eq!(validar_ruc("12345"), Err(IdentificacionError::LongitudRuc));
+        assert_eq!(validar_ruc("179001691900A"), Err(IdentificacionError::LongitudRuc));
+
+        // RUC público (tercer dígito 6): estab 0000 y dígito verificador malo
+        let ruc_pub = construir_ruc_publico("17600015");
+        assert!(validar_identificacion(TipoIdentificacion::Ruc, &ruc_pub).is_ok());
+        assert_eq!(
+            validar_ruc("1760001510000"),
+            Err(IdentificacionError::EstablecimientoInvalido)
+        );
+        let mut ruc_pub_mal = ruc_pub.clone().into_bytes();
+        ruc_pub_mal[8] = if ruc_pub_mal[8] == b'0' { b'1' } else { b'0' };
+        assert_eq!(
+            validar_ruc(&String::from_utf8(ruc_pub_mal).unwrap()),
+            Err(IdentificacionError::DigitoVerificadorInvalido)
+        );
+
+        // RUC privado (tercer dígito 9): estab 000 y dígito verificador malo
+        let ruc_priv = construir_ruc_privado("179001691");
+        assert_eq!(
+            validar_ruc("1790016919000"),
+            Err(IdentificacionError::EstablecimientoInvalido)
+        );
+        let mut ruc_priv_mal = ruc_priv.into_bytes();
+        ruc_priv_mal[9] = if ruc_priv_mal[9] == b'0' { b'1' } else { b'0' };
+        assert_eq!(
+            validar_ruc(&String::from_utf8(ruc_priv_mal).unwrap()),
+            Err(IdentificacionError::DigitoVerificadorInvalido)
+        );
+
+        // Módulo 11 con dv == 10 (ej. 00000001 * pesos -> suma=2 -> rem=2 -> dv=9; buscamos suma%11==1 -> dv=10)
+        // Base 8 con último dígito = 6 -> suma = 6*2 = 12 -> 12 % 11 = 1 -> dv = 10 -> DigitoVerificadorInvalido
+        assert_eq!(
+            validar_ruc("1760000200001"), // 1*3+7*2+6*7+0+0+0+0+2*2 = 3+14+42+4=63%11=8 -> dv=3, probemos uno exacto
+            Err(IdentificacionError::DigitoVerificadorInvalido)
+        );
+        // Exacto dv == 10: d=[1,0,6,0,0,0,0,9] -> 1*3 + 6*7 + 9*2 = 3+42+18 = 63; queremos sum%11==1, e.g. 67: 1*3+6*7+0+... -> 45, faltan 22 (sum=67%11=1): d[1]=1(+2=47), d[7]=? mejor usar helper directo:
+        assert_eq!(
+            modulo11_ruc(&[0, 0, 0, 0, 0, 0, 0, 6], &[3, 2, 7, 6, 5, 4, 3, 2]),
+            Err(IdentificacionError::DigitoVerificadorInvalido)
+        );
+
+        // Consumidor final inválido
+        assert_eq!(
+            validar_identificacion(TipoIdentificacion::ConsumidorFinal, "9999999999998"),
+            Err(IdentificacionError::ConsumidorFinalInvalido)
+        );
+
+        // Pasaporte e identificación exterior
+        assert!(validar_identificacion(TipoIdentificacion::IdentificacionExterior, "EXT-9988").is_ok());
+        assert_eq!(
+            validar_identificacion(TipoIdentificacion::Pasaporte, "AB@123"),
+            Err(IdentificacionError::PasaporteInvalido)
+        );
+        assert_eq!(
+            validar_identificacion(TipoIdentificacion::IdentificacionExterior, &"A".repeat(21)),
+            Err(IdentificacionError::PasaporteInvalido)
+        );
+    }
 }

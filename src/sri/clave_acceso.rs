@@ -145,4 +145,48 @@ mod tests {
         casi_ceros.push('6');
         assert_eq!(calcular_digito_modulo11(&casi_ceros).unwrap(), 1);
     }
+
+    #[test]
+    fn rechaza_parametros_y_claves_invalidas() {
+        assert!(calcular_digito_modulo11("123").is_err());
+        assert!(calcular_digito_modulo11(&format!("{}a", "0".repeat(47))).is_err());
+
+        let base = DatosClaveAcceso {
+            fecha_emision: NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(),
+            codigo_documento: "01".to_string(),
+            ruc_emisor: "1790012345001".to_string(),
+            ambiente: Ambiente::Produccion,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: 1,
+            codigo_numerico: "12345678".to_string(),
+        };
+        let clave_prod = generar_clave_acceso(&base).unwrap();
+        assert!(validar_clave_acceso(&clave_prod).is_ok());
+
+        let mut mal_cod = base.clone();
+        mal_cod.codigo_documento = "1".to_string();
+        assert!(generar_clave_acceso(&mal_cod).is_err());
+
+        let mut mal_ruc = base.clone();
+        mal_ruc.ruc_emisor = "179".to_string();
+        assert!(generar_clave_acceso(&mal_ruc).is_err());
+
+        let mut mal_estab = base.clone();
+        mal_estab.establecimiento = "01".to_string();
+        assert!(generar_clave_acceso(&mal_estab).is_err());
+
+        let mut mal_sec = base.clone();
+        mal_sec.secuencial = 0;
+        assert!(generar_clave_acceso(&mal_sec).is_err());
+
+        let mut mal_num = base.clone();
+        mal_num.codigo_numerico = "123".to_string();
+        assert!(generar_clave_acceso(&mal_num).is_err());
+
+        assert!(validar_clave_acceso("1234").is_err());
+        let mut altered = clave_prod.into_bytes();
+        altered[48] = if altered[48] == b'0' { b'1' } else { b'0' };
+        assert!(validar_clave_acceso(&String::from_utf8(altered).unwrap()).is_err());
+    }
 }
