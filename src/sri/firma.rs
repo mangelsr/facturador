@@ -537,33 +537,56 @@ mod tests {
     }
 
     fn factura_ejemplo() -> FacturaBorrador {
+        use crate::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
+        use chrono::NaiveDate;
+        use rust_decimal::Decimal;
+
+        let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let clave_acceso = generar_clave_acceso(&DatosClaveAcceso {
+            fecha_emision: fecha,
+            codigo_documento: "01".to_string(),
+            ruc_emisor: "1790016919001".to_string(),
+            ambiente: Ambiente::Pruebas,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: 1,
+            codigo_numerico: "12345678".to_string(),
+        })
+        .unwrap();
+
         FacturaBorrador {
             ambiente: Ambiente::Pruebas,
             razon_social_emisor: "MIGUEL PRUEBA S.A.".to_string(),
             nombre_comercial_emisor: Some("FACTURADOR TEST".to_string()),
-            ruc_emisor: "1790012345001".to_string(),
-            clave_acceso: "1212202601179001234500110010010000000011234567813".to_string(),
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso,
             establecimiento: "001".to_string(),
             punto_emision: "001".to_string(),
             secuencial: "000000001".to_string(),
             dir_matriz: "Av. Amazonas y Naciones Unidas".to_string(),
             dir_establecimiento: "Av. Amazonas y Naciones Unidas".to_string(),
+            contribuyente_especial: None,
             obligado_contabilidad: false,
-            fecha_emision: "12/12/2026".to_string(),
+            contribuyente_rimpe: None,
+            agente_retencion: None,
+            fecha_emision: fecha,
             tipo_identificacion_comprador: TipoIdentificacion::Cedula,
             razon_social_comprador: "JUAN PEREZ".to_string(),
-            identificacion_comprador: "1712345678".to_string(),
+            identificacion_comprador: "1710034065".to_string(),
             direccion_comprador: Some("Quito, Ecuador".to_string()),
             correo_comprador: Some("cliente@ejemplo.com".to_string()),
-            forma_pago_codigo: "01".to_string(),
+            propina: Decimal::ZERO,
+            formas_pago: vec![],
             detalles: vec![DetalleFactura {
                 codigo_principal: "SERV-01".to_string(),
+                codigo_auxiliar: None,
                 descripcion: "Servicio de consultoría técnica & desarrollo".to_string(),
-                cantidad: 2.0,
-                precio_unitario: 50.0,
-                descuento: 0.0,
+                cantidad: Decimal::from(2),
+                precio_unitario: Decimal::from(50),
+                descuento: Decimal::ZERO,
                 tarifa_iva: TarifaIva::Quince,
             }],
+            info_adicional: vec![],
         }
     }
 

@@ -2,9 +2,15 @@
 
 use thiserror::Error;
 
-/// Errores producidos al generar, serializar o firmar comprobantes del SRI.
+/// Errores producidos al validar, generar, firmar o enviar comprobantes al SRI.
 #[derive(Debug, Error)]
 pub enum SriError {
+    #[error("clave de acceso inválida: {0}")]
+    ClaveAccesoInvalida(String),
+
+    #[error("datos de factura inválidos: {0}")]
+    ValidacionFactura(String),
+
     #[error("error al serializar XML: {0}")]
     XmlSerialization(String),
 
@@ -25,4 +31,10 @@ pub enum SriError {
 
     #[error("estructura XML inválida para firma: {0}")]
     EstructuraFirmaInvalida(String),
+
+    #[error("error de comunicación HTTP con el SRI: {0}")]
+    Http(String),
+
+    #[error("respuesta SOAP inesperada del SRI: {0}")]
+    SoapRespuesta(String),
 }

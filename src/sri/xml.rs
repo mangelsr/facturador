@@ -1,26 +1,21 @@
 //! Generación del XML de Factura electrónica v2.1.0 según Ficha Técnica del SRI.
 
-use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use rust_decimal::Decimal;
 
-use crate::domain::{FacturaBorrador, TarifaIva};
+use crate::domain::identificacion::{validar_identificacion, validar_ruc};
+use crate::domain::{
+    FacturaBorrador, FormaPago, TarifaIva, calcular_totales, formatear_cantidad_o_precio,
+    redondear_2,
+};
+use crate::sri::clave_acceso::validar_clave_acceso;
 use crate::sri::error::SriError;
 
-struct ImpuestoAcumulado {
-    codigo_porcentaje: &'static str,
-    base_imponible: f64,
-    valor: f64,
-}
-
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-
-fn fmt2(v: f64) -> String {
-    format!("{:.2}", round2(v))
+fn fmt2(v: Decimal) -> String {
+    format!("{:.2}", redondear_2(v))
 }
 
 fn write_text_tag<W: std::io::Write>(
@@ -40,62 +35,18 @@ fn write_text_tag<W: std::io::Write>(
     Ok(())
 }
 
-/// Serializa una factura en XML v2.1.0 sin firmar, listo para firma XAdES-BES.
+/// Valida las reglas de negocio mínimas de la factura y serializa el XML v2.1.0 sin firmar.
 pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError> {
-    if factura.detalles.is_empty() {
-        return Err(SriError::XmlSerialization(
-            "la factura debe contener al menos un detalle".to_string(),
-        ));
-    }
+    validar_ruc(&factura.ruc_emisor)
+        .map_err(|e| SriError::ValidacionFactura(format!("RUC emisor inválido: {e}")))?;
+    validar_identificacion(
+        factura.tipo_identificacion_comprador,
+        &factura.identificacion_comprador,
+    )
+    .map_err(|e| SriError::ValidacionFactura(format!("identificación del comprador: {e}")))?;
+    validar_clave_acceso(&factura.clave_acceso)?;
 
-    let mut total_sin_impuestos = 0.0_f64;
-    let mut total_descuento = 0.0_f64;
-    let mut impuestos_agrupados: BTreeMap<&'static str, ImpuestoAcumulado> = BTreeMap::new();
-
-    struct DetalleCalculado<'a> {
-        codigo_principal: &'a str,
-        descripcion: &'a str,
-        cantidad: f64,
-        precio_unitario: f64,
-        descuento: f64,
-        precio_total_sin_impuesto: f64,
-        tarifa_iva: TarifaIva,
-        valor_iva: f64,
-    }
-
-    let mut detalles_calc = Vec::with_capacity(factura.detalles.len());
-    for det in &factura.detalles {
-        let base = round2((det.cantidad * det.precio_unitario) - det.descuento);
-        let valor_iva = round2(base * (det.tarifa_iva.porcentaje() / 100.0));
-
-        total_sin_impuestos = round2(total_sin_impuestos + base);
-        total_descuento = round2(total_descuento + det.descuento);
-
-        let cod_pct = det.tarifa_iva.codigo_porcentaje();
-        let entry = impuestos_agrupados
-            .entry(cod_pct)
-            .or_insert(ImpuestoAcumulado {
-                codigo_porcentaje: cod_pct,
-                base_imponible: 0.0,
-                valor: 0.0,
-            });
-        entry.base_imponible = round2(entry.base_imponible + base);
-        entry.valor = round2(entry.valor + valor_iva);
-
-        detalles_calc.push(DetalleCalculado {
-            codigo_principal: &det.codigo_principal,
-            descripcion: &det.descripcion,
-            cantidad: det.cantidad,
-            precio_unitario: det.precio_unitario,
-            descuento: det.descuento,
-            precio_total_sin_impuesto: base,
-            tarifa_iva: det.tarifa_iva,
-            valor_iva,
-        });
-    }
-
-    let total_iva: f64 = round2(impuestos_agrupados.values().map(|i| i.valor).sum());
-    let importe_total = round2(total_sin_impuestos + total_iva);
+    let totales = calcular_totales(factura).map_err(SriError::ValidacionFactura)?;
 
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer
@@ -115,17 +66,23 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
     write_text_tag(&mut writer, "ambiente", factura.ambiente.codigo())?;
     write_text_tag(&mut writer, "tipoEmision", "1")?;
-    write_text_tag(&mut writer, "razonSocial", &factura.razon_social_emisor)?;
-    if let Some(nc) = &factura.nombre_comercial_emisor {
+    write_text_tag(&mut writer, "razonSocial", factura.razon_social_emisor.trim())?;
+    if let Some(nc) = factura.nombre_comercial_emisor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         write_text_tag(&mut writer, "nombreComercial", nc)?;
     }
-    write_text_tag(&mut writer, "ruc", &factura.ruc_emisor)?;
+    write_text_tag(&mut writer, "ruc", factura.ruc_emisor.trim())?;
     write_text_tag(&mut writer, "claveAcceso", &factura.clave_acceso)?;
     write_text_tag(&mut writer, "codDoc", "01")?;
     write_text_tag(&mut writer, "estab", &factura.establecimiento)?;
     write_text_tag(&mut writer, "ptoEmi", &factura.punto_emision)?;
     write_text_tag(&mut writer, "secuencial", &factura.secuencial)?;
-    write_text_tag(&mut writer, "dirMatriz", &factura.dir_matriz)?;
+    write_text_tag(&mut writer, "dirMatriz", factura.dir_matriz.trim())?;
+    if let Some(agente) = factura.agente_retencion.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        write_text_tag(&mut writer, "agenteRetencion", agente)?;
+    }
+    if let Some(rimpe) = factura.contribuyente_rimpe.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        write_text_tag(&mut writer, "contribuyenteRimpe", rimpe)?;
+    }
     writer
         .write_event(Event::End(BytesEnd::new("infoTributaria")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
@@ -134,12 +91,16 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
     writer
         .write_event(Event::Start(BytesStart::new("infoFactura")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-    write_text_tag(&mut writer, "fechaEmision", &factura.fecha_emision)?;
+    let fecha_str = factura.fecha_emision.format("%d/%m/%Y").to_string();
+    write_text_tag(&mut writer, "fechaEmision", &fecha_str)?;
     write_text_tag(
         &mut writer,
         "dirEstablecimiento",
-        &factura.dir_establecimiento,
+        factura.dir_establecimiento.trim(),
     )?;
+    if let Some(ce) = factura.contribuyente_especial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        write_text_tag(&mut writer, "contribuyenteEspecial", ce)?;
+    }
     write_text_tag(
         &mut writer,
         "obligadoContabilidad",
@@ -157,27 +118,27 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
     write_text_tag(
         &mut writer,
         "razonSocialComprador",
-        &factura.razon_social_comprador,
+        factura.razon_social_comprador.trim(),
     )?;
     write_text_tag(
         &mut writer,
         "identificacionComprador",
-        &factura.identificacion_comprador,
+        factura.identificacion_comprador.trim(),
     )?;
-    if let Some(dir) = &factura.direccion_comprador {
+    if let Some(dir) = factura.direccion_comprador.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         write_text_tag(&mut writer, "direccionComprador", dir)?;
     }
     write_text_tag(
         &mut writer,
         "totalSinImpuestos",
-        &fmt2(total_sin_impuestos),
+        &fmt2(totales.total_sin_impuestos),
     )?;
-    write_text_tag(&mut writer, "totalDescuento", &fmt2(total_descuento))?;
+    write_text_tag(&mut writer, "totalDescuento", &fmt2(totales.total_descuento))?;
 
     writer
         .write_event(Event::Start(BytesStart::new("totalConImpuestos")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-    for imp in impuestos_agrupados.values() {
+    for imp in &totales.impuestos {
         writer
             .write_event(Event::Start(BytesStart::new("totalImpuesto")))
             .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
@@ -193,23 +154,35 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
         .write_event(Event::End(BytesEnd::new("totalConImpuestos")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
 
-    write_text_tag(&mut writer, "propina", "0.00")?;
-    write_text_tag(&mut writer, "importeTotal", &fmt2(importe_total))?;
+    write_text_tag(&mut writer, "propina", &fmt2(totales.propina))?;
+    write_text_tag(&mut writer, "importeTotal", &fmt2(totales.importe_total))?;
     write_text_tag(&mut writer, "moneda", "DOLAR")?;
+
+    let formas_pago: Vec<FormaPago> = if factura.formas_pago.is_empty() {
+        vec![FormaPago {
+            total: Some(totales.importe_total),
+            ..Default::default()
+        }]
+    } else {
+        factura.formas_pago.clone()
+    };
 
     writer
         .write_event(Event::Start(BytesStart::new("pagos")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-    writer
-        .write_event(Event::Start(BytesStart::new("pago")))
-        .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-    write_text_tag(&mut writer, "formaPago", &factura.forma_pago_codigo)?;
-    write_text_tag(&mut writer, "total", &fmt2(importe_total))?;
-    write_text_tag(&mut writer, "plazo", "0")?;
-    write_text_tag(&mut writer, "unidadTiempo", "dias")?;
-    writer
-        .write_event(Event::End(BytesEnd::new("pago")))
-        .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+    for pago in &formas_pago {
+        let monto_pago = pago.total.unwrap_or(totales.importe_total);
+        writer
+            .write_event(Event::Start(BytesStart::new("pago")))
+            .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+        write_text_tag(&mut writer, "formaPago", &pago.codigo)?;
+        write_text_tag(&mut writer, "total", &fmt2(monto_pago))?;
+        write_text_tag(&mut writer, "plazo", &pago.plazo.to_string())?;
+        write_text_tag(&mut writer, "unidadTiempo", &pago.unidad_tiempo)?;
+        writer
+            .write_event(Event::End(BytesEnd::new("pago")))
+            .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+    }
     writer
         .write_event(Event::End(BytesEnd::new("pagos")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
@@ -222,19 +195,30 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
     writer
         .write_event(Event::Start(BytesStart::new("detalles")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-    for det in detalles_calc {
+    for (det, calc) in factura.detalles.iter().zip(totales.detalles.iter()) {
         writer
             .write_event(Event::Start(BytesStart::new("detalle")))
             .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-        write_text_tag(&mut writer, "codigoPrincipal", det.codigo_principal)?;
-        write_text_tag(&mut writer, "descripcion", det.descripcion)?;
-        write_text_tag(&mut writer, "cantidad", &fmt2(det.cantidad))?;
-        write_text_tag(&mut writer, "precioUnitario", &fmt2(det.precio_unitario))?;
+        write_text_tag(&mut writer, "codigoPrincipal", det.codigo_principal.trim())?;
+        if let Some(aux) = det.codigo_auxiliar.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            write_text_tag(&mut writer, "codigoAuxiliar", aux)?;
+        }
+        write_text_tag(&mut writer, "descripcion", det.descripcion.trim())?;
+        write_text_tag(
+            &mut writer,
+            "cantidad",
+            &formatear_cantidad_o_precio(det.cantidad),
+        )?;
+        write_text_tag(
+            &mut writer,
+            "precioUnitario",
+            &formatear_cantidad_o_precio(det.precio_unitario),
+        )?;
         write_text_tag(&mut writer, "descuento", &fmt2(det.descuento))?;
         write_text_tag(
             &mut writer,
             "precioTotalSinImpuesto",
-            &fmt2(det.precio_total_sin_impuesto),
+            &fmt2(calc.precio_total_sin_impuesto),
         )?;
 
         writer
@@ -250,12 +234,8 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
             det.tarifa_iva.codigo_porcentaje(),
         )?;
         write_text_tag(&mut writer, "tarifa", &fmt2(det.tarifa_iva.porcentaje()))?;
-        write_text_tag(
-            &mut writer,
-            "baseImponible",
-            &fmt2(det.precio_total_sin_impuesto),
-        )?;
-        write_text_tag(&mut writer, "valor", &fmt2(det.valor_iva))?;
+        write_text_tag(&mut writer, "baseImponible", &fmt2(calc.base_imponible))?;
+        write_text_tag(&mut writer, "valor", &fmt2(calc.valor_iva))?;
         writer
             .write_event(Event::End(BytesEnd::new("impuesto")))
             .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
@@ -271,22 +251,34 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
         .write_event(Event::End(BytesEnd::new("detalles")))
         .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
 
-    // 4. infoAdicional (opcional)
-    if let Some(correo) = &factura.correo_comprador {
+    // 4. infoAdicional (correo + campos adicionales personalizados)
+    let mut campos = Vec::new();
+    if let Some(correo) = factura.correo_comprador.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        campos.push(("Email".to_string(), correo.to_string()));
+    }
+    for campo in &factura.info_adicional {
+        if !campo.nombre.trim().is_empty() && !campo.valor.trim().is_empty() {
+            campos.push((campo.nombre.trim().to_string(), campo.valor.trim().to_string()));
+        }
+    }
+
+    if !campos.is_empty() {
         writer
             .write_event(Event::Start(BytesStart::new("infoAdicional")))
             .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-        let mut campo = BytesStart::new("campoAdicional");
-        campo.push_attribute(("nombre", "Email"));
-        writer
-            .write_event(Event::Start(campo))
-            .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-        writer
-            .write_event(Event::Text(BytesText::new(correo)))
-            .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
-        writer
-            .write_event(Event::End(BytesEnd::new("campoAdicional")))
-            .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+        for (nombre, valor) in campos {
+            let mut campo = BytesStart::new("campoAdicional");
+            campo.push_attribute(("nombre", nombre.as_str()));
+            writer
+                .write_event(Event::Start(campo))
+                .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+            writer
+                .write_event(Event::Text(BytesText::new(&valor)))
+                .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+            writer
+                .write_event(Event::End(BytesEnd::new("campoAdicional")))
+                .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
+        }
         writer
             .write_event(Event::End(BytesEnd::new("infoAdicional")))
             .map_err(|e| SriError::XmlSerialization(e.to_string()))?;
@@ -298,4 +290,85 @@ pub fn generar_xml_factura(factura: &FacturaBorrador) -> Result<String, SriError
 
     let bytes = writer.into_inner().into_inner();
     String::from_utf8(bytes).map_err(|e| SriError::XmlSerialization(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Ambiente, CampoAdicional, DetalleFactura, TipoIdentificacion};
+    use crate::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
+    use chrono::NaiveDate;
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn calcula_varias_tarifas_iva_y_redondeo_decimal() {
+        let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let clave = generar_clave_acceso(&DatosClaveAcceso {
+            fecha_emision: fecha,
+            codigo_documento: "01".to_string(),
+            ruc_emisor: "1790016919001".to_string(),
+            ambiente: Ambiente::Pruebas,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: 42,
+            codigo_numerico: "12345678".to_string(),
+        })
+        .unwrap();
+
+        let factura = FacturaBorrador {
+            ambiente: Ambiente::Pruebas,
+            razon_social_emisor: "EMPRESA PRUEBA S.A.".to_string(),
+            nombre_comercial_emisor: Some("PRUEBA".to_string()),
+            ruc_emisor: "1790016919001".to_string(),
+            clave_acceso: clave,
+            establecimiento: "001".to_string(),
+            punto_emision: "001".to_string(),
+            secuencial: "000000042".to_string(),
+            dir_matriz: "Quito".to_string(),
+            dir_establecimiento: "Quito".to_string(),
+            contribuyente_especial: None,
+            obligado_contabilidad: true,
+            contribuyente_rimpe: Some("CONTRIBUYENTE RÉGIMEN RIMPE".to_string()),
+            agente_retencion: None,
+            fecha_emision: fecha,
+            tipo_identificacion_comprador: TipoIdentificacion::ConsumidorFinal,
+            razon_social_comprador: "CONSUMIDOR FINAL".to_string(),
+            identificacion_comprador: "9999999999999".to_string(),
+            direccion_comprador: None,
+            correo_comprador: Some("test@correo.ec".to_string()),
+            propina: Decimal::ZERO,
+            formas_pago: vec![],
+            detalles: vec![
+                DetalleFactura {
+                    codigo_principal: "P1".to_string(),
+                    codigo_auxiliar: None,
+                    descripcion: "Servicio gravado 15%".to_string(),
+                    cantidad: Decimal::new(3, 0),
+                    precio_unitario: Decimal::new(333333, 4), // 33.3333 -> 100.00
+                    descuento: Decimal::new(1000, 2),         // 10.00 -> base 90.00, iva 13.50
+                    tarifa_iva: TarifaIva::Quince,
+                },
+                DetalleFactura {
+                    codigo_principal: "P2".to_string(),
+                    codigo_auxiliar: Some("AUX2".to_string()),
+                    descripcion: "Producto tarifa 0%".to_string(),
+                    cantidad: Decimal::new(1, 0),
+                    precio_unitario: Decimal::new(2550, 2), // 25.50
+                    descuento: Decimal::ZERO,
+                    tarifa_iva: TarifaIva::Cero,
+                },
+            ],
+            info_adicional: vec![CampoAdicional {
+                nombre: "Observacion".to_string(),
+                valor: "Orden #100".to_string(),
+            }],
+        };
+
+        let xml = generar_xml_factura(&factura).unwrap();
+        assert!(xml.contains("<totalSinImpuestos>115.50</totalSinImpuestos>"));
+        assert!(xml.contains("<totalDescuento>10.00</totalDescuento>"));
+        assert!(xml.contains("<importeTotal>129.00</importeTotal>"));
+        assert!(xml.contains("<precioUnitario>33.3333</precioUnitario>"));
+        assert!(xml.contains("<contribuyenteRimpe>CONTRIBUYENTE RÉGIMEN RIMPE</contribuyenteRimpe>"));
+    }
 }

@@ -1,5 +1,11 @@
-//! Modelos de dominio para facturación electrónica del SRI.
+//! Modelos de dominio y cálculos tributarios para facturación electrónica del SRI.
 
+pub mod identificacion;
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 
 /// Ambiente de emisión ante el SRI.
@@ -15,6 +21,14 @@ impl Ambiente {
         match self {
             Self::Pruebas => "1",
             Self::Produccion => "2",
+        }
+    }
+
+    /// Nombre legible para UI y RIDE.
+    pub fn etiqueta(self) -> &'static str {
+        match self {
+            Self::Pruebas => "PRUEBAS",
+            Self::Produccion => "PRODUCCIÓN",
         }
     }
 }
@@ -53,7 +67,7 @@ pub enum TarifaIva {
 }
 
 impl TarifaIva {
-    /// Código de impuesto (2 = IVA).
+    /// Código de impuesto (`2` = IVA).
     pub const CODIGO_IMPUESTO: &'static str = "2";
 
     /// Código de porcentaje según tabla del SRI.
@@ -68,29 +82,57 @@ impl TarifaIva {
         }
     }
 
-    /// Tasa porcentual numérica (p. ej. 15.0 para IVA 15%).
-    pub fn porcentaje(self) -> f64 {
+    /// Tasa porcentual decimal (p. ej. `15` para IVA 15%).
+    pub fn porcentaje(self) -> Decimal {
         match self {
-            Self::Cero | Self::NoObjeto | Self::Exento => 0.0,
-            Self::Cinco => 5.0,
-            Self::Ocho => 8.0,
-            Self::Quince => 15.0,
+            Self::Cero | Self::NoObjeto | Self::Exento => Decimal::ZERO,
+            Self::Cinco => Decimal::from(5),
+            Self::Ocho => Decimal::from(8),
+            Self::Quince => Decimal::from(15),
         }
     }
 }
 
-/// Datos mínimos de una línea de detalle de factura.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Campo adicional libre en `<infoAdicional>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampoAdicional {
+    pub nombre: String,
+    pub valor: String,
+}
+
+/// Forma de pago según catálogo del SRI (p. ej. `"01"` = Sin utilización del sistema financiero).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormaPago {
+    pub codigo: String,
+    pub total: Option<Decimal>,
+    pub plazo: u32,
+    pub unidad_tiempo: String,
+}
+
+impl Default for FormaPago {
+    fn default() -> Self {
+        Self {
+            codigo: "01".to_string(),
+            total: None,
+            plazo: 0,
+            unidad_tiempo: "dias".to_string(),
+        }
+    }
+}
+
+/// Línea de detalle de una factura.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetalleFactura {
     pub codigo_principal: String,
+    pub codigo_auxiliar: Option<String>,
     pub descripcion: String,
-    pub cantidad: f64,
-    pub precio_unitario: f64,
-    pub descuento: f64,
+    pub cantidad: Decimal,
+    pub precio_unitario: Decimal,
+    pub descuento: Decimal,
     pub tarifa_iva: TarifaIva,
 }
 
-/// Datos de entrada para construir el XML de una Factura (v2.1.0).
+/// Datos de entrada para construir una Factura electrónica (v2.1.0).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FacturaBorrador {
     pub ambiente: Ambiente,
@@ -103,13 +145,139 @@ pub struct FacturaBorrador {
     pub secuencial: String,
     pub dir_matriz: String,
     pub dir_establecimiento: String,
+    pub contribuyente_especial: Option<String>,
     pub obligado_contabilidad: bool,
-    pub fecha_emision: String,
+    pub contribuyente_rimpe: Option<String>,
+    pub agente_retencion: Option<String>,
+    pub fecha_emision: NaiveDate,
     pub tipo_identificacion_comprador: TipoIdentificacion,
     pub razon_social_comprador: String,
     pub identificacion_comprador: String,
     pub direccion_comprador: Option<String>,
     pub correo_comprador: Option<String>,
-    pub forma_pago_codigo: String,
+    pub propina: Decimal,
+    pub formas_pago: Vec<FormaPago>,
     pub detalles: Vec<DetalleFactura>,
+    pub info_adicional: Vec<CampoAdicional>,
+}
+
+/// Resultado calculado por línea de detalle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetalleCalculado {
+    pub precio_total_sin_impuesto: Decimal,
+    pub base_imponible: Decimal,
+    pub valor_iva: Decimal,
+}
+
+/// Acumulado de impuesto por tarifa para `<totalConImpuestos>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotalImpuesto {
+    pub tarifa_iva: TarifaIva,
+    pub codigo_porcentaje: &'static str,
+    pub base_imponible: Decimal,
+    pub valor: Decimal,
+}
+
+/// Resumen financiero exacto de una factura.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotalesFactura {
+    pub total_sin_impuestos: Decimal,
+    pub total_descuento: Decimal,
+    pub total_iva: Decimal,
+    pub propina: Decimal,
+    pub importe_total: Decimal,
+    pub detalles: Vec<DetalleCalculado>,
+    pub impuestos: Vec<TotalImpuesto>,
+}
+
+/// Redondeo comercial estándar a 2 decimales (`MidpointAwayFromZero`).
+pub fn redondear_2(v: Decimal) -> Decimal {
+    v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+}
+
+/// Formatea un decimal a mínimo 2 decimales y hasta 6 decimales (sin ceros sobrantes tras el 2.º decimal).
+pub fn formatear_cantidad_o_precio(v: Decimal) -> String {
+    let rounded = v.round_dp_with_strategy(6, RoundingStrategy::MidpointAwayFromZero);
+    let s = rounded.normalize().to_string();
+    match s.find('.') {
+        None => format!("{s}.00"),
+        Some(idx) => {
+            let decs = s.len() - idx - 1;
+            if decs == 1 {
+                format!("{s}0")
+            } else {
+                s
+            }
+        }
+    }
+}
+
+/// Calcula subtotales, descuentos, IVA por tarifa e importe total de la factura.
+pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, String> {
+    if factura.detalles.is_empty() {
+        return Err("la factura debe contener al menos un detalle".to_string());
+    }
+
+    let mut total_sin_impuestos = Decimal::ZERO;
+    let mut total_descuento = Decimal::ZERO;
+    let mut por_tarifa: BTreeMap<&'static str, TotalImpuesto> = BTreeMap::new();
+    let mut detalles_calc = Vec::with_capacity(factura.detalles.len());
+    let cien = Decimal::from(100);
+
+    for (idx, det) in factura.detalles.iter().enumerate() {
+        if det.cantidad <= Decimal::ZERO {
+            return Err(format!("detalle #{}: la cantidad debe ser mayor a 0", idx + 1));
+        }
+        if det.precio_unitario < Decimal::ZERO || det.descuento < Decimal::ZERO {
+            return Err(format!(
+                "detalle #{}: precio unitario y descuento no pueden ser negativos",
+                idx + 1
+            ));
+        }
+
+        let bruto = det.cantidad * det.precio_unitario;
+        let base = redondear_2(bruto - det.descuento);
+        if base < Decimal::ZERO {
+            return Err(format!(
+                "detalle #{}: el descuento supera el subtotal de la línea",
+                idx + 1
+            ));
+        }
+
+        let valor_iva = redondear_2(base * det.tarifa_iva.porcentaje() / cien);
+
+        total_sin_impuestos = redondear_2(total_sin_impuestos + base);
+        total_descuento = redondear_2(total_descuento + redondear_2(det.descuento));
+
+        let cod_pct = det.tarifa_iva.codigo_porcentaje();
+        let entry = por_tarifa.entry(cod_pct).or_insert(TotalImpuesto {
+            tarifa_iva: det.tarifa_iva,
+            codigo_porcentaje: cod_pct,
+            base_imponible: Decimal::ZERO,
+            valor: Decimal::ZERO,
+        });
+        entry.base_imponible = redondear_2(entry.base_imponible + base);
+        entry.valor = redondear_2(entry.valor + valor_iva);
+
+        detalles_calc.push(DetalleCalculado {
+            precio_total_sin_impuesto: base,
+            base_imponible: base,
+            valor_iva,
+        });
+    }
+
+    let impuestos: Vec<TotalImpuesto> = por_tarifa.into_values().collect();
+    let total_iva = redondear_2(impuestos.iter().map(|i| i.valor).sum());
+    let propina = redondear_2(factura.propina);
+    let importe_total = redondear_2(total_sin_impuestos + total_iva + propina);
+
+    Ok(TotalesFactura {
+        total_sin_impuestos,
+        total_descuento,
+        total_iva,
+        propina,
+        importe_total,
+        detalles: detalles_calc,
+        impuestos,
+    })
 }

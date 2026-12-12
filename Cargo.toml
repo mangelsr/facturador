@@ -11,5 +11,8 @@ openssl = "0.10"
 oxixml-c14n = "0.1"
 oxixml-dom = "0.1"
 quick-xml = "0.42"
+reqwest = "0.13"
+rust_decimal = { version = "1.43", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+tokio = { version = "1", features = ["time"] }

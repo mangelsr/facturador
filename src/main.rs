@@ -3,10 +3,13 @@
 use iced::widget::{button, center, column, container, row, text};
 use iced::{Alignment, Element, Length, Task, Theme};
 
+use chrono::Local;
 use facturador::domain::{
     Ambiente, DetalleFactura, FacturaBorrador, TarifaIva, TipoIdentificacion,
 };
+use facturador::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
 use facturador::sri::xml::generar_xml_factura;
+use rust_decimal::Decimal;
 
 pub fn main() -> iced::Result {
     iced::application(FacturadorApp::new, FacturadorApp::update, FacturadorApp::view)
@@ -58,33 +61,52 @@ impl FacturadorApp {
                 self.vista_actual = vista;
             }
             Message::GenerarXmlDemo => {
+                let fecha = Local::now().date_naive();
+                let clave_acceso = generar_clave_acceso(&DatosClaveAcceso {
+                    fecha_emision: fecha,
+                    codigo_documento: "01".to_string(),
+                    ruc_emisor: "1790016919001".to_string(),
+                    ambiente: Ambiente::Pruebas,
+                    establecimiento: "001".to_string(),
+                    punto_emision: "001".to_string(),
+                    secuencial: 1,
+                    codigo_numerico: "12345678".to_string(),
+                })
+                .unwrap_or_default();
+
                 let demo = FacturaBorrador {
                     ambiente: Ambiente::Pruebas,
-                    razon_social_emisor: "EMISOR DE PRUEBA".to_string(),
+                    razon_social_emisor: "EMISOR DE PRUEBA S.A.".to_string(),
                     nombre_comercial_emisor: None,
-                    ruc_emisor: "1790012345001".to_string(),
-                    clave_acceso: "1212202601179001234500110010010000000011234567813".to_string(),
+                    ruc_emisor: "1790016919001".to_string(),
+                    clave_acceso,
                     establecimiento: "001".to_string(),
                     punto_emision: "001".to_string(),
                     secuencial: "000000001".to_string(),
                     dir_matriz: "Quito, Ecuador".to_string(),
                     dir_establecimiento: "Quito, Ecuador".to_string(),
+                    contribuyente_especial: None,
                     obligado_contabilidad: false,
-                    fecha_emision: "12/12/2026".to_string(),
+                    contribuyente_rimpe: None,
+                    agente_retencion: None,
+                    fecha_emision: fecha,
                     tipo_identificacion_comprador: TipoIdentificacion::ConsumidorFinal,
                     razon_social_comprador: "CONSUMIDOR FINAL".to_string(),
                     identificacion_comprador: "9999999999999".to_string(),
                     direccion_comprador: None,
                     correo_comprador: None,
-                    forma_pago_codigo: "01".to_string(),
+                    propina: Decimal::ZERO,
+                    formas_pago: vec![],
                     detalles: vec![DetalleFactura {
                         codigo_principal: "ITEM-01".to_string(),
+                        codigo_auxiliar: None,
                         descripcion: "Servicio de prueba".to_string(),
-                        cantidad: 1.0,
-                        precio_unitario: 10.0,
-                        descuento: 0.0,
+                        cantidad: Decimal::ONE,
+                        precio_unitario: Decimal::from(10),
+                        descuento: Decimal::ZERO,
                         tarifa_iva: TarifaIva::Quince,
                     }],
+                    info_adicional: vec![],
                 };
                 match generar_xml_factura(&demo) {
                     Ok(xml) => {
