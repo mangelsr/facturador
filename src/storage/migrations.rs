@@ -112,6 +112,67 @@ CREATE TABLE IF NOT EXISTS preferencias (
 );
 "#;
 
+const MIGRACION_V3: &str = r#"
+ALTER TABLE puntos_emision ADD COLUMN siguiente_secuencial_nc INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE puntos_emision ADD COLUMN siguiente_secuencial_ret INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE facturas_v3 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tipo_comprobante TEXT NOT NULL DEFAULT '01',
+    clave_acceso TEXT NOT NULL UNIQUE,
+    ambiente TEXT NOT NULL,
+    establecimiento TEXT NOT NULL,
+    punto_emision TEXT NOT NULL,
+    secuencial TEXT NOT NULL,
+    fecha_emision TEXT NOT NULL,
+    cliente_id INTEGER REFERENCES clientes(id) ON DELETE SET NULL,
+    cliente_identificacion TEXT NOT NULL,
+    cliente_razon_social TEXT NOT NULL,
+    total_sin_impuestos TEXT NOT NULL,
+    total_descuento TEXT NOT NULL,
+    total_iva TEXT NOT NULL,
+    importe_total TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    numero_autorizacion TEXT,
+    fecha_autorizacion TEXT,
+    mensajes_sri TEXT NOT NULL DEFAULT '[]',
+    xml_sin_firmar_path TEXT,
+    xml_firmado_path TEXT,
+    xml_autorizado_path TEXT,
+    ride_pdf_path TEXT,
+    correo_enviado INTEGER NOT NULL DEFAULT 0,
+    snapshot_json TEXT,
+    creado_en TEXT NOT NULL,
+    actualizado_en TEXT NOT NULL,
+    UNIQUE(ambiente, tipo_comprobante, establecimiento, punto_emision, secuencial)
+);
+
+INSERT INTO facturas_v3 (
+    id, tipo_comprobante, clave_acceso, ambiente, establecimiento, punto_emision, secuencial,
+    fecha_emision, cliente_id, cliente_identificacion, cliente_razon_social,
+    total_sin_impuestos, total_descuento, total_iva, importe_total,
+    estado, numero_autorizacion, fecha_autorizacion, mensajes_sri,
+    xml_sin_firmar_path, xml_firmado_path, xml_autorizado_path, ride_pdf_path,
+    correo_enviado, snapshot_json, creado_en, actualizado_en
+)
+SELECT
+    id, '01', clave_acceso, ambiente, establecimiento, punto_emision, secuencial,
+    fecha_emision, cliente_id, cliente_identificacion, cliente_razon_social,
+    total_sin_impuestos, total_descuento, total_iva, importe_total,
+    estado, numero_autorizacion, fecha_autorizacion, mensajes_sri,
+    xml_sin_firmar_path, xml_firmado_path, xml_autorizado_path, ride_pdf_path,
+    correo_enviado, NULL, creado_en, actualizado_en
+FROM facturas;
+
+DROP TABLE facturas;
+ALTER TABLE facturas_v3 RENAME TO facturas;
+
+CREATE INDEX IF NOT EXISTS idx_facturas_fecha ON facturas(fecha_emision);
+CREATE INDEX IF NOT EXISTS idx_facturas_estado ON facturas(estado);
+CREATE INDEX IF NOT EXISTS idx_facturas_cliente_ident ON facturas(cliente_identificacion);
+CREATE INDEX IF NOT EXISTS idx_facturas_tipo ON facturas(tipo_comprobante);
+"#;
+
 /// Ejecuta todas las migraciones pendientes usando `PRAGMA user_version`.
 pub fn aplicar_migraciones(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
@@ -124,6 +185,10 @@ pub fn aplicar_migraciones(conn: &Connection) -> Result<(), rusqlite::Error> {
     if version_actual < 2 {
         conn.execute_batch(MIGRACION_V2)?;
         conn.execute_batch("PRAGMA user_version = 2;")?;
+    }
+    if version_actual < 3 {
+        conn.execute_batch(MIGRACION_V3)?;
+        conn.execute_batch("PRAGMA user_version = 3;")?;
     }
 
     Ok(())

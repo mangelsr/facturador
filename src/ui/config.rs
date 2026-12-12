@@ -9,7 +9,7 @@ use iced::{Alignment, Element, Length};
 use crate::app_service::InfoCertificado;
 use crate::domain::Ambiente;
 use crate::domain::identificacion::validar_ruc;
-use crate::storage::models::{ConfigEmisor, ConfigSmtp};
+use crate::storage::models::{ConfigEmisor, ConfigSmtp, PuntoEmision};
 use crate::ui::theme::{
     OpcionAmbiente, alert_error_style, alert_success_style, banner_ambiente_style, card_style,
     input_rounded_style, pick_rounded_style, primary_btn_style, secondary_btn_style,
@@ -31,6 +31,9 @@ pub enum ConfigMessage {
     EstablecimientoChanged(String),
     PuntoEmisionChanged(String),
     SiguienteSecChanged(String),
+    SiguienteSecNcChanged(String),
+    SiguienteSecRetChanged(String),
+    SeleccionarPuntoEmision(usize),
     SeleccionarLogo,
     LogoElegido(Option<String>),
     SeleccionarP12,
@@ -65,9 +68,12 @@ pub struct ConfigState {
     pub p12_path: String,
     pub p12_password: String,
     pub info_certificado: Option<InfoCertificado>,
+    pub puntos_emision: Vec<PuntoEmision>,
     pub establecimiento: String,
     pub punto_emision: String,
     pub siguiente_secuencial: String,
+    pub siguiente_sec_nc: String,
+    pub siguiente_sec_ret: String,
     pub smtp_habilitado: bool,
     pub smtp_host: String,
     pub smtp_port: String,
@@ -98,9 +104,12 @@ impl Default for ConfigState {
             p12_path: String::new(),
             p12_password: String::new(),
             info_certificado: None,
+            puntos_emision: Vec::new(),
             establecimiento: "001".to_string(),
             punto_emision: "001".to_string(),
             siguiente_secuencial: "1".to_string(),
+            siguiente_sec_nc: "1".to_string(),
+            siguiente_sec_ret: "1".to_string(),
             smtp_habilitado: false,
             smtp_host: "smtp.gmail.com".to_string(),
             smtp_port: "587".to_string(),
@@ -210,6 +219,17 @@ pub fn update_config_local(state: &mut ConfigState, msg: ConfigMessage) {
         ConfigMessage::EstablecimientoChanged(v) => state.establecimiento = v,
         ConfigMessage::PuntoEmisionChanged(v) => state.punto_emision = v,
         ConfigMessage::SiguienteSecChanged(v) => state.siguiente_secuencial = v,
+        ConfigMessage::SiguienteSecNcChanged(v) => state.siguiente_sec_nc = v,
+        ConfigMessage::SiguienteSecRetChanged(v) => state.siguiente_sec_ret = v,
+        ConfigMessage::SeleccionarPuntoEmision(idx) => {
+            if let Some(p) = state.puntos_emision.get(idx) {
+                state.establecimiento = p.establecimiento.clone();
+                state.punto_emision = p.punto_emision.clone();
+                state.siguiente_secuencial = p.siguiente_secuencial.to_string();
+                state.siguiente_sec_nc = p.siguiente_secuencial_nc.to_string();
+                state.siguiente_sec_ret = p.siguiente_secuencial_ret.to_string();
+            }
+        }
         ConfigMessage::LogoElegido(Some(p)) => state.logo_path = p,
         ConfigMessage::P12Elegido(Some(p)) => {
             state.p12_path = p;
@@ -341,17 +361,27 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
                 text_input("001", &state.establecimiento)
                     .style(input_rounded_style)
                     .on_input(ConfigMessage::EstablecimientoChanged)
-                    .width(Length::Fixed(65.0)),
+                    .width(Length::Fixed(60.0)),
                 text("Pto. Emisión").size(13),
                 text_input("001", &state.punto_emision)
                     .style(input_rounded_style)
                     .on_input(ConfigMessage::PuntoEmisionChanged)
-                    .width(Length::Fixed(65.0)),
-                text("Siguiente Secuencial").size(13),
+                    .width(Length::Fixed(60.0)),
+                text("Sec. Fac").size(12),
                 text_input("1", &state.siguiente_secuencial)
                     .style(input_rounded_style)
                     .on_input(ConfigMessage::SiguienteSecChanged)
-                    .width(Length::Fixed(90.0)),
+                    .width(Length::Fixed(70.0)),
+                text("Sec. NC").size(12),
+                text_input("1", &state.siguiente_sec_nc)
+                    .style(input_rounded_style)
+                    .on_input(ConfigMessage::SiguienteSecNcChanged)
+                    .width(Length::Fixed(70.0)),
+                text("Sec. Ret").size(12),
+                text_input("1", &state.siguiente_sec_ret)
+                    .style(input_rounded_style)
+                    .on_input(ConfigMessage::SiguienteSecRetChanged)
+                    .width(Length::Fixed(70.0)),
                 space::horizontal(),
                 text(if state.logo_path.is_empty() {
                     "Sin logo"
@@ -371,6 +401,33 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
+            {
+                let mut puntos_row = row![
+                    text("Puntos guardados:").size(12).style(text_muted_style),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                for (idx, p) in state.puntos_emision.iter().enumerate() {
+                    let activo = p.establecimiento == state.establecimiento
+                        && p.punto_emision == state.punto_emision;
+                    let label = format!(
+                        "{}-{} (F:{} NC:{} R:{})",
+                        p.establecimiento,
+                        p.punto_emision,
+                        p.siguiente_secuencial,
+                        p.siguiente_secuencial_nc,
+                        p.siguiente_secuencial_ret
+                    );
+                    let mut b = button(text(label).size(11)).padding([4, 9]);
+                    b = if activo {
+                        b.style(primary_btn_style)
+                    } else {
+                        b.style(secondary_btn_style)
+                    };
+                    puntos_row = puntos_row.push(b.on_press(ConfigMessage::SeleccionarPuntoEmision(idx)));
+                }
+                puntos_row
+            },
         ]
         .spacing(11),
     )

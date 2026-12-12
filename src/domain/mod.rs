@@ -8,6 +8,50 @@ use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 
+/// Tipo de comprobante electrónico soportado según catálogo del SRI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum TipoComprobante {
+    #[default]
+    Factura,
+    NotaCredito,
+    Retencion,
+}
+
+impl TipoComprobante {
+    pub fn codigo(self) -> &'static str {
+        match self {
+            Self::Factura => "01",
+            Self::NotaCredito => "04",
+            Self::Retencion => "07",
+        }
+    }
+
+    pub fn etiqueta(self) -> &'static str {
+        match self {
+            Self::Factura => "FACTURA",
+            Self::NotaCredito => "NOTA DE CRÉDITO",
+            Self::Retencion => "COMPROBANTE DE RETENCIÓN",
+        }
+    }
+
+    pub fn etiqueta_corta(self) -> &'static str {
+        match self {
+            Self::Factura => "FAC",
+            Self::NotaCredito => "NC",
+            Self::Retencion => "RET",
+        }
+    }
+
+    pub fn from_codigo(cod: &str) -> Option<Self> {
+        match cod {
+            "01" => Some(Self::Factura),
+            "04" => Some(Self::NotaCredito),
+            "07" => Some(Self::Retencion),
+            _ => None,
+        }
+    }
+}
+
 /// Ambiente de emisión ante el SRI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ambiente {
@@ -161,6 +205,211 @@ pub struct FacturaBorrador {
     pub info_adicional: Vec<CampoAdicional>,
 }
 
+/// Datos de entrada para construir una Nota de Crédito electrónica (v1.1.0, codDoc `04`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotaCreditoBorrador {
+    pub ambiente: Ambiente,
+    pub razon_social_emisor: String,
+    pub nombre_comercial_emisor: Option<String>,
+    pub ruc_emisor: String,
+    pub clave_acceso: String,
+    pub establecimiento: String,
+    pub punto_emision: String,
+    pub secuencial: String,
+    pub dir_matriz: String,
+    pub dir_establecimiento: String,
+    pub contribuyente_especial: Option<String>,
+    pub obligado_contabilidad: bool,
+    pub contribuyente_rimpe: Option<String>,
+    pub agente_retencion: Option<String>,
+    pub fecha_emision: NaiveDate,
+    pub tipo_identificacion_comprador: TipoIdentificacion,
+    pub razon_social_comprador: String,
+    pub identificacion_comprador: String,
+    pub correo_comprador: Option<String>,
+    pub cod_doc_modificado: String,
+    pub num_doc_modificado: String,
+    pub fecha_emision_doc_sustento: NaiveDate,
+    pub motivo: String,
+    pub detalles: Vec<DetalleFactura>,
+    pub info_adicional: Vec<CampoAdicional>,
+}
+
+/// Línea individual de retención para Comprobante de Retención (v2.0.0, codDoc `07`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpuestoRetencion {
+    /// Código de impuesto retenido (`"1"` = Renta, `"2"` = IVA, `"6"` = ISD).
+    pub codigo: String,
+    /// Código de retención según tabla del SRI (p. ej. `"303"`, `"312"`, `"1"`).
+    pub codigo_retencion: String,
+    pub base_imponible: Decimal,
+    pub porcentaje_retener: Decimal,
+    pub cod_doc_sustento: String,
+    /// Número de documento sustento de 15 dígitos (`001001000000001`).
+    pub num_doc_sustento: String,
+    pub fecha_emision_doc_sustento: NaiveDate,
+}
+
+impl ImpuestoRetencion {
+    pub fn valor_retenido(&self) -> Decimal {
+        redondear_2(self.base_imponible * self.porcentaje_retener / Decimal::from(100))
+    }
+}
+
+/// Datos de entrada para construir un Comprobante de Retención electrónico (v2.0.0, codDoc `07`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetencionBorrador {
+    pub ambiente: Ambiente,
+    pub razon_social_emisor: String,
+    pub nombre_comercial_emisor: Option<String>,
+    pub ruc_emisor: String,
+    pub clave_acceso: String,
+    pub establecimiento: String,
+    pub punto_emision: String,
+    pub secuencial: String,
+    pub dir_matriz: String,
+    pub dir_establecimiento: String,
+    pub contribuyente_especial: Option<String>,
+    pub obligado_contabilidad: bool,
+    pub contribuyente_rimpe: Option<String>,
+    pub agente_retencion: Option<String>,
+    pub fecha_emision: NaiveDate,
+    pub tipo_identificacion_sujeto: TipoIdentificacion,
+    pub razon_social_sujeto: String,
+    pub identificacion_sujeto: String,
+    pub correo_sujeto: Option<String>,
+    /// Periodo fiscal en formato `MM/YYYY`.
+    pub periodo_fiscal: String,
+    pub impuestos: Vec<ImpuestoRetencion>,
+    pub info_adicional: Vec<CampoAdicional>,
+}
+
+/// Comprobante electrónico unificado para persistencia de snapshot, firma, XML y RIDE.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "tipo_comprobante", content = "datos")]
+pub enum ComprobanteBorrador {
+    Factura(FacturaBorrador),
+    NotaCredito(NotaCreditoBorrador),
+    Retencion(RetencionBorrador),
+}
+
+impl ComprobanteBorrador {
+    pub fn tipo(&self) -> TipoComprobante {
+        match self {
+            Self::Factura(_) => TipoComprobante::Factura,
+            Self::NotaCredito(_) => TipoComprobante::NotaCredito,
+            Self::Retencion(_) => TipoComprobante::Retencion,
+        }
+    }
+
+    pub fn ambiente(&self) -> Ambiente {
+        match self {
+            Self::Factura(f) => f.ambiente,
+            Self::NotaCredito(nc) => nc.ambiente,
+            Self::Retencion(r) => r.ambiente,
+        }
+    }
+
+    pub fn clave_acceso(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.clave_acceso,
+            Self::NotaCredito(nc) => &nc.clave_acceso,
+            Self::Retencion(r) => &r.clave_acceso,
+        }
+    }
+
+    pub fn establecimiento(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.establecimiento,
+            Self::NotaCredito(nc) => &nc.establecimiento,
+            Self::Retencion(r) => &r.establecimiento,
+        }
+    }
+
+    pub fn punto_emision(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.punto_emision,
+            Self::NotaCredito(nc) => &nc.punto_emision,
+            Self::Retencion(r) => &r.punto_emision,
+        }
+    }
+
+    pub fn secuencial(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.secuencial,
+            Self::NotaCredito(nc) => &nc.secuencial,
+            Self::Retencion(r) => &r.secuencial,
+        }
+    }
+
+    pub fn fecha_emision(&self) -> NaiveDate {
+        match self {
+            Self::Factura(f) => f.fecha_emision,
+            Self::NotaCredito(nc) => nc.fecha_emision,
+            Self::Retencion(r) => r.fecha_emision,
+        }
+    }
+
+    pub fn razon_social_emisor(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.razon_social_emisor,
+            Self::NotaCredito(nc) => &nc.razon_social_emisor,
+            Self::Retencion(r) => &r.razon_social_emisor,
+        }
+    }
+
+    pub fn identificacion_receptor(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.identificacion_comprador,
+            Self::NotaCredito(nc) => &nc.identificacion_comprador,
+            Self::Retencion(r) => &r.identificacion_sujeto,
+        }
+    }
+
+    pub fn razon_social_receptor(&self) -> &str {
+        match self {
+            Self::Factura(f) => &f.razon_social_comprador,
+            Self::NotaCredito(nc) => &nc.razon_social_comprador,
+            Self::Retencion(r) => &r.razon_social_sujeto,
+        }
+    }
+
+    pub fn correo_receptor(&self) -> Option<&str> {
+        match self {
+            Self::Factura(f) => f.correo_comprador.as_deref(),
+            Self::NotaCredito(nc) => nc.correo_comprador.as_deref(),
+            Self::Retencion(r) => r.correo_sujeto.as_deref(),
+        }
+    }
+
+    pub fn calcular_resumen_monetario(&self) -> Result<(Decimal, Decimal, Decimal, Decimal), String> {
+        match self {
+            Self::Factura(f) => {
+                let tot = calcular_totales(f)?;
+                Ok((
+                    tot.total_sin_impuestos,
+                    tot.total_descuento,
+                    tot.total_iva,
+                    tot.importe_total,
+                ))
+            }
+            Self::NotaCredito(nc) => {
+                let tot = calcular_totales_detalles(&nc.detalles, Decimal::ZERO)?;
+                Ok((
+                    tot.total_sin_impuestos,
+                    tot.total_descuento,
+                    tot.total_iva,
+                    tot.importe_total,
+                ))
+            }
+            Self::Retencion(r) => {
+                let (base, retenido) = calcular_totales_retencion(r)?;
+                Ok((base, Decimal::ZERO, Decimal::ZERO, retenido))
+            }
+        }
+    }
+}
+
 /// Resultado calculado por línea de detalle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetalleCalculado {
@@ -280,14 +529,17 @@ pub fn formatear_cantidad_o_precio(v: Decimal) -> String {
     }
 }
 
-/// Calcula subtotales, descuentos, IVA por tarifa e importe total de la factura.
-pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, String> {
-    if factura.detalles.is_empty() {
-        return Err("la factura debe contener al menos un detalle".to_string());
+/// Calcula subtotales, descuentos, IVA por tarifa e importe total a partir de una lista de detalles.
+pub fn calcular_totales_detalles(
+    detalles: &[DetalleFactura],
+    propina: Decimal,
+) -> Result<TotalesFactura, String> {
+    if detalles.is_empty() {
+        return Err("el comprobante debe contener al menos un detalle".to_string());
     }
 
-    let mut items = Vec::with_capacity(factura.detalles.len());
-    for (idx, det) in factura.detalles.iter().enumerate() {
+    let mut items = Vec::with_capacity(detalles.len());
+    for (idx, det) in detalles.iter().enumerate() {
         if det.cantidad <= Decimal::ZERO {
             return Err(format!("detalle #{}: la cantidad debe ser mayor a 0", idx + 1));
         }
@@ -310,11 +562,61 @@ pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, Str
         items.push((base, det.descuento, det.tarifa_iva));
     }
 
-    Ok(acumular_totales(
-        items.into_iter(),
-        factura.detalles.len(),
-        factura.propina,
-    ))
+    Ok(acumular_totales(items.into_iter(), detalles.len(), propina))
+}
+
+/// Valida y calcula la suma de bases imponibles y valor total retenido de un Comprobante de Retención.
+pub fn calcular_totales_retencion(retencion: &RetencionBorrador) -> Result<(Decimal, Decimal), String> {
+    if retencion.impuestos.is_empty() {
+        return Err("la retención debe contener al menos un impuesto retenido".to_string());
+    }
+    let mut base_total = Decimal::ZERO;
+    let mut valor_total = Decimal::ZERO;
+    for (idx, imp) in retencion.impuestos.iter().enumerate() {
+        if imp.base_imponible <= Decimal::ZERO {
+            return Err(format!(
+                "retención #{}: la base imponible debe ser mayor a 0",
+                idx + 1
+            ));
+        }
+        if imp.porcentaje_retener < Decimal::ZERO || imp.porcentaje_retener > Decimal::from(100) {
+            return Err(format!(
+                "retención #{}: porcentaje inválido ({})",
+                idx + 1,
+                imp.porcentaje_retener
+            ));
+        }
+        if imp.num_doc_sustento.trim().len() != 15
+            || !imp.num_doc_sustento.trim().bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!(
+                "retención #{}: el número de documento sustento debe tener 15 dígitos (ej. 001001000000001)",
+                idx + 1
+            ));
+        }
+        base_total = redondear_2(base_total + imp.base_imponible);
+        valor_total = redondear_2(valor_total + imp.valor_retenido());
+    }
+    Ok((base_total, valor_total))
+}
+
+/// Calcula subtotales, descuentos, IVA por tarifa e importe total de la factura.
+pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, String> {
+    let tot = calcular_totales_detalles(&factura.detalles, factura.propina)?;
+
+    // Si hay múltiples formas de pago con montos explícitos, validar que sumen exactamente importeTotal.
+    let pagos_con_monto: Vec<Decimal> = factura.formas_pago.iter().filter_map(|p| p.total).collect();
+    if !pagos_con_monto.is_empty() && pagos_con_monto.len() == factura.formas_pago.len() {
+        let suma = redondear_2(pagos_con_monto.into_iter().sum());
+        if suma != tot.importe_total {
+            return Err(format!(
+                "la suma de las formas de pago (${suma:.2}) no coincide con el importe total (${:.2})",
+                tot.importe_total
+            ));
+        }
+    }
+
+    Ok(tot)
 }
 
 #[cfg(test)]

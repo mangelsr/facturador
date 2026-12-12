@@ -13,18 +13,22 @@ use tracing::{error, info, warn};
 
 use crate::domain::identificacion::{validar_identificacion, validar_ruc};
 use crate::domain::{
-    CampoAdicional, DetalleFactura, FacturaBorrador, FormaPago, TarifaIva, TipoIdentificacion,
-    calcular_totales, redondear_2,
+    CampoAdicional, ComprobanteBorrador, DetalleFactura, FacturaBorrador, FormaPago,
+    ImpuestoRetencion, NotaCreditoBorrador, RetencionBorrador, TarifaIva, TipoComprobante,
+    TipoIdentificacion, redondear_2,
 };
 use crate::email::{AdjuntoFacturaEmail, EmailError, enviar_factura_email};
-use crate::ride::{DatosRide, RideError, generar_ride_pdf, generar_y_guardar_ride};
+use crate::ride::{
+    DatosRideComprobante, RideError, generar_ride_comprobante_pdf,
+    generar_y_guardar_ride_comprobante,
+};
 use crate::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
 use crate::sri::error::SriError;
 use crate::sri::firma::{AlgoritmoFirma, CertificadoFirma, firmar_xml_xades_bes};
 use crate::sri::soap::{
     ClienteSri, EstadoAutorizacion, EstadoRecepcion, MensajeSri, ResultadoEmisionSri,
 };
-use crate::sri::xml::generar_xml_factura;
+use crate::sri::xml::generar_xml_comprobante;
 use crate::storage::{SqliteStorage, StorageError};
 use crate::storage::models::{
     Cliente, ConfigEmisor, EstadoFactura, FacturaRegistro, MensajeSriGuardado, Producto,
@@ -106,7 +110,15 @@ impl AppServices {
         &self,
         solicitud: SolicitudEmision,
     ) -> Result<ResultadoFlujoEmision, AppError> {
-        emitir_factura_completa_con_cliente(
+        self.emitir_comprobante(SolicitudComprobante::Factura(solicitud))
+            .await
+    }
+
+    pub async fn emitir_comprobante(
+        &self,
+        solicitud: SolicitudComprobante,
+    ) -> Result<ResultadoFlujoEmision, AppError> {
+        emitir_comprobante_con_cliente(
             Arc::clone(&self.db),
             Arc::clone(&self.secretos),
             solicitud,
@@ -277,10 +289,99 @@ pub struct SolicitudEmision {
     pub guardar_cliente: bool,
     pub forma_pago_codigo: String,
     pub plazo_dias: u32,
+    pub propina: Decimal,
+    pub formas_pago: Vec<FormaPago>,
     pub detalles: Vec<DetalleFactura>,
     pub info_adicional: Vec<CampoAdicional>,
     pub algoritmo_firma: AlgoritmoFirma,
     pub enviar_por_correo: bool,
+}
+
+/// Parámetros de UI para emitir una Nota de Crédito (`04`).
+#[derive(Debug, Clone)]
+pub struct SolicitudNotaCredito {
+    pub establecimiento: String,
+    pub punto_emision: String,
+    pub fecha_emision: NaiveDate,
+    pub tipo_identificacion_comprador: TipoIdentificacion,
+    pub razon_social_comprador: String,
+    pub identificacion_comprador: String,
+    pub correo_comprador: Option<String>,
+    pub cod_doc_modificado: String,
+    pub num_doc_modificado: String,
+    pub fecha_emision_doc_sustento: NaiveDate,
+    pub motivo: String,
+    pub detalles: Vec<DetalleFactura>,
+    pub info_adicional: Vec<CampoAdicional>,
+    pub algoritmo_firma: AlgoritmoFirma,
+    pub enviar_por_correo: bool,
+}
+
+/// Parámetros de UI para emitir un Comprobante de Retención (`07`).
+#[derive(Debug, Clone)]
+pub struct SolicitudRetencion {
+    pub establecimiento: String,
+    pub punto_emision: String,
+    pub fecha_emision: NaiveDate,
+    pub tipo_identificacion_sujeto: TipoIdentificacion,
+    pub razon_social_sujeto: String,
+    pub identificacion_sujeto: String,
+    pub correo_sujeto: Option<String>,
+    pub periodo_fiscal: String,
+    pub impuestos: Vec<ImpuestoRetencion>,
+    pub info_adicional: Vec<CampoAdicional>,
+    pub algoritmo_firma: AlgoritmoFirma,
+    pub enviar_por_correo: bool,
+}
+
+/// Solicitud unificada para emitir cualquier tipo de comprobante soportado.
+#[derive(Debug, Clone)]
+pub enum SolicitudComprobante {
+    Factura(SolicitudEmision),
+    NotaCredito(SolicitudNotaCredito),
+    Retencion(SolicitudRetencion),
+}
+
+impl SolicitudComprobante {
+    pub fn tipo(&self) -> TipoComprobante {
+        match self {
+            Self::Factura(_) => TipoComprobante::Factura,
+            Self::NotaCredito(_) => TipoComprobante::NotaCredito,
+            Self::Retencion(_) => TipoComprobante::Retencion,
+        }
+    }
+
+    pub fn establecimiento(&self) -> &str {
+        match self {
+            Self::Factura(s) => &s.establecimiento,
+            Self::NotaCredito(s) => &s.establecimiento,
+            Self::Retencion(s) => &s.establecimiento,
+        }
+    }
+
+    pub fn punto_emision(&self) -> &str {
+        match self {
+            Self::Factura(s) => &s.punto_emision,
+            Self::NotaCredito(s) => &s.punto_emision,
+            Self::Retencion(s) => &s.punto_emision,
+        }
+    }
+
+    pub fn algoritmo_firma(&self) -> AlgoritmoFirma {
+        match self {
+            Self::Factura(s) => s.algoritmo_firma,
+            Self::NotaCredito(s) => s.algoritmo_firma,
+            Self::Retencion(s) => s.algoritmo_firma,
+        }
+    }
+
+    pub fn enviar_por_correo(&self) -> bool {
+        match self {
+            Self::Factura(s) => s.enviar_por_correo,
+            Self::NotaCredito(s) => s.enviar_por_correo,
+            Self::Retencion(s) => s.enviar_por_correo,
+        }
+    }
 }
 
 /// Resultado consolidado del flujo completo de emisión.
@@ -344,6 +445,17 @@ pub fn armar_borrador_factura(
 
     let secuencial = format!("{secuencial_num:09}");
 
+    let formas_pago = if solicitud.formas_pago.is_empty() {
+        vec![FormaPago {
+            codigo: solicitud.forma_pago_codigo.clone(),
+            total: None,
+            plazo: solicitud.plazo_dias,
+            unidad_tiempo: "dias".to_string(),
+        }]
+    } else {
+        solicitud.formas_pago.clone()
+    };
+
     Ok(FacturaBorrador {
         ambiente: emisor.ambiente,
         razon_social_emisor: emisor.razon_social.clone(),
@@ -365,51 +477,173 @@ pub fn armar_borrador_factura(
         identificacion_comprador: solicitud.identificacion_comprador.clone(),
         direccion_comprador: solicitud.direccion_comprador.clone(),
         correo_comprador: solicitud.correo_comprador.clone(),
-        propina: Decimal::ZERO,
-        formas_pago: vec![FormaPago {
-            codigo: solicitud.forma_pago_codigo.clone(),
-            total: None,
-            plazo: solicitud.plazo_dias,
-            unidad_tiempo: "dias".to_string(),
-        }],
+        propina: solicitud.propina,
+        formas_pago,
         detalles: solicitud.detalles.clone(),
         info_adicional: solicitud.info_adicional.clone(),
     })
 }
 
-fn validar_precondiciones_emision(
+fn armar_borrador_nota_credito(
+    emisor: &ConfigEmisor,
+    solicitud: &SolicitudNotaCredito,
+    secuencial_num: u32,
+) -> Result<NotaCreditoBorrador, AppError> {
+    let codigo_numerico = codigo_numerico_8_digitos()?;
+    let clave_acceso = generar_clave_acceso(&DatosClaveAcceso {
+        fecha_emision: solicitud.fecha_emision,
+        codigo_documento: "04".to_string(),
+        ruc_emisor: emisor.ruc.clone(),
+        ambiente: emisor.ambiente,
+        establecimiento: solicitud.establecimiento.clone(),
+        punto_emision: solicitud.punto_emision.clone(),
+        secuencial: secuencial_num,
+        codigo_numerico,
+    })?;
+
+    Ok(NotaCreditoBorrador {
+        ambiente: emisor.ambiente,
+        razon_social_emisor: emisor.razon_social.clone(),
+        nombre_comercial_emisor: emisor.nombre_comercial.clone(),
+        ruc_emisor: emisor.ruc.clone(),
+        clave_acceso,
+        establecimiento: solicitud.establecimiento.clone(),
+        punto_emision: solicitud.punto_emision.clone(),
+        secuencial: format!("{secuencial_num:09}"),
+        dir_matriz: emisor.dir_matriz.clone(),
+        dir_establecimiento: emisor.dir_establecimiento.clone(),
+        contribuyente_especial: emisor.contribuyente_especial.clone(),
+        obligado_contabilidad: emisor.obligado_contabilidad,
+        contribuyente_rimpe: emisor.contribuyente_rimpe.clone(),
+        agente_retencion: emisor.agente_retencion.clone(),
+        fecha_emision: solicitud.fecha_emision,
+        tipo_identificacion_comprador: solicitud.tipo_identificacion_comprador,
+        razon_social_comprador: solicitud.razon_social_comprador.clone(),
+        identificacion_comprador: solicitud.identificacion_comprador.clone(),
+        correo_comprador: solicitud.correo_comprador.clone(),
+        cod_doc_modificado: solicitud.cod_doc_modificado.clone(),
+        num_doc_modificado: solicitud.num_doc_modificado.clone(),
+        fecha_emision_doc_sustento: solicitud.fecha_emision_doc_sustento,
+        motivo: solicitud.motivo.clone(),
+        detalles: solicitud.detalles.clone(),
+        info_adicional: solicitud.info_adicional.clone(),
+    })
+}
+
+fn armar_borrador_retencion(
+    emisor: &ConfigEmisor,
+    solicitud: &SolicitudRetencion,
+    secuencial_num: u32,
+) -> Result<RetencionBorrador, AppError> {
+    let codigo_numerico = codigo_numerico_8_digitos()?;
+    let clave_acceso = generar_clave_acceso(&DatosClaveAcceso {
+        fecha_emision: solicitud.fecha_emision,
+        codigo_documento: "07".to_string(),
+        ruc_emisor: emisor.ruc.clone(),
+        ambiente: emisor.ambiente,
+        establecimiento: solicitud.establecimiento.clone(),
+        punto_emision: solicitud.punto_emision.clone(),
+        secuencial: secuencial_num,
+        codigo_numerico,
+    })?;
+
+    Ok(RetencionBorrador {
+        ambiente: emisor.ambiente,
+        razon_social_emisor: emisor.razon_social.clone(),
+        nombre_comercial_emisor: emisor.nombre_comercial.clone(),
+        ruc_emisor: emisor.ruc.clone(),
+        clave_acceso,
+        establecimiento: solicitud.establecimiento.clone(),
+        punto_emision: solicitud.punto_emision.clone(),
+        secuencial: format!("{secuencial_num:09}"),
+        dir_matriz: emisor.dir_matriz.clone(),
+        dir_establecimiento: emisor.dir_establecimiento.clone(),
+        contribuyente_especial: emisor.contribuyente_especial.clone(),
+        obligado_contabilidad: emisor.obligado_contabilidad,
+        contribuyente_rimpe: emisor.contribuyente_rimpe.clone(),
+        agente_retencion: emisor.agente_retencion.clone(),
+        fecha_emision: solicitud.fecha_emision,
+        tipo_identificacion_sujeto: solicitud.tipo_identificacion_sujeto,
+        razon_social_sujeto: solicitud.razon_social_sujeto.clone(),
+        identificacion_sujeto: solicitud.identificacion_sujeto.clone(),
+        correo_sujeto: solicitud.correo_sujeto.clone(),
+        periodo_fiscal: solicitud.periodo_fiscal.clone(),
+        impuestos: solicitud.impuestos.clone(),
+        info_adicional: solicitud.info_adicional.clone(),
+    })
+}
+
+fn armar_comprobante_borrador(
+    emisor: &ConfigEmisor,
+    solicitud: &SolicitudComprobante,
+    secuencial_num: u32,
+) -> Result<ComprobanteBorrador, AppError> {
+    match solicitud {
+        SolicitudComprobante::Factura(s) => {
+            Ok(ComprobanteBorrador::Factura(armar_borrador_factura(emisor, s, secuencial_num)?))
+        }
+        SolicitudComprobante::NotaCredito(s) => Ok(ComprobanteBorrador::NotaCredito(
+            armar_borrador_nota_credito(emisor, s, secuencial_num)?,
+        )),
+        SolicitudComprobante::Retencion(s) => Ok(ComprobanteBorrador::Retencion(
+            armar_borrador_retencion(emisor, s, secuencial_num)?,
+        )),
+    }
+}
+
+fn validar_precondiciones_comprobante(
     db: &SqliteStorage,
     emisor: &ConfigEmisor,
-    solicitud: &SolicitudEmision,
+    solicitud: &SolicitudComprobante,
 ) -> Result<(), AppError> {
     validar_ruc(&emisor.ruc)
         .map_err(|e| AppError::Validacion(format!("RUC emisor inválido: {e}")))?;
-    validar_identificacion(
-        solicitud.tipo_identificacion_comprador,
-        &solicitud.identificacion_comprador,
-    )
-    .map_err(|e| AppError::Validacion(format!("identificación del comprador: {e}")))?;
-    if solicitud.razon_social_comprador.trim().is_empty() {
-        return Err(AppError::Validacion(
-            "la razón social del comprador no puede estar vacía".to_string(),
-        ));
+
+    match solicitud {
+        SolicitudComprobante::Factura(s) => {
+            validar_identificacion(s.tipo_identificacion_comprador, &s.identificacion_comprador)
+                .map_err(|e| AppError::Validacion(format!("identificación del comprador: {e}")))?;
+            if s.razon_social_comprador.trim().is_empty() {
+                return Err(AppError::Validacion(
+                    "la razón social del comprador no puede estar vacía".to_string(),
+                ));
+            }
+        }
+        SolicitudComprobante::NotaCredito(s) => {
+            validar_identificacion(s.tipo_identificacion_comprador, &s.identificacion_comprador)
+                .map_err(|e| AppError::Validacion(format!("identificación del comprador: {e}")))?;
+            if s.razon_social_comprador.trim().is_empty() {
+                return Err(AppError::Validacion(
+                    "la razón social del comprador no puede estar vacía".to_string(),
+                ));
+            }
+        }
+        SolicitudComprobante::Retencion(s) => {
+            validar_identificacion(s.tipo_identificacion_sujeto, &s.identificacion_sujeto)
+                .map_err(|e| AppError::Validacion(format!("identificación del sujeto: {e}")))?;
+            if s.razon_social_sujeto.trim().is_empty() {
+                return Err(AppError::Validacion(
+                    "la razón social del sujeto retenido no puede estar vacía".to_string(),
+                ));
+            }
+        }
     }
 
-    let punto_activo = db.listar_puntos_emision()?.into_iter().any(|p| {
-        p.activo
-            && p.establecimiento == solicitud.establecimiento
-            && p.punto_emision == solicitud.punto_emision
-    });
+    let estab = solicitud.establecimiento();
+    let pto = solicitud.punto_emision();
+    let punto_activo = db
+        .listar_puntos_emision()?
+        .into_iter()
+        .any(|p| p.activo && p.establecimiento == estab && p.punto_emision == pto);
     if !punto_activo {
         return Err(AppError::Storage(StorageError::PuntoEmisionNoEncontrado(
-            solicitud.establecimiento.clone(),
-            solicitud.punto_emision.clone(),
+            estab.to_string(),
+            pto.to_string(),
         )));
     }
 
-    // Verificar borrador y generación XML con un secuencial de prueba antes de consumir uno real.
-    let borrador_prueba = armar_borrador_factura(emisor, solicitud, 1)?;
-    let _ = generar_xml_factura(&borrador_prueba)?;
+    let prueba = armar_comprobante_borrador(emisor, solicitud, 1)?;
+    let _ = generar_xml_comprobante(&prueba)?;
     Ok(())
 }
 
@@ -417,32 +651,35 @@ async fn procesar_respuesta_emision_sri(
     db: Arc<SqliteStorage>,
     secretos: Option<Arc<AlmacenSecretos>>,
     emisor: ConfigEmisor,
-    borrador: FacturaBorrador,
+    comprobante: ComprobanteBorrador,
     xml_firmado: String,
     res_sri: ResultadoEmisionSri,
     enviar_por_correo: bool,
 ) -> Result<ResultadoFlujoEmision, AppError> {
+    let clave_acceso = comprobante.clave_acceso().to_string();
     let numero_factura = format!(
         "{}-{}-{}",
-        borrador.establecimiento, borrador.punto_emision, borrador.secuencial
+        comprobante.establecimiento(),
+        comprobante.punto_emision(),
+        comprobante.secuencial()
     );
     let mut mensajes_legibles = formatear_mensajes(&res_sri.recepcion.mensajes);
     let mut mensajes_guardados = map_mensajes_sri(&res_sri.recepcion.mensajes);
 
     if res_sri.recepcion.estado != EstadoRecepcion::Recibida {
         let estado = EstadoFactura::Devuelta;
-        let clave = borrador.clave_acceso.clone();
+        let clave_upd = clave_acceso.clone();
         let msgs_db = mensajes_guardados.clone();
         let db_upd = Arc::clone(&db);
         run_blocking(move || {
             db_upd
-                .actualizar_estado_factura(&clave, estado, None, None, &msgs_db)
+                .actualizar_estado_factura(&clave_upd, estado, None, None, &msgs_db)
                 .map_err(AppError::from)
         })
         .await?;
-        warn!(clave_acceso = %borrador.clave_acceso, "Comprobante devuelto en recepción SRI");
+        warn!(clave_acceso = %clave_acceso, "Comprobante devuelto en recepción SRI");
         return Ok(ResultadoFlujoEmision {
-            clave_acceso: borrador.clave_acceso,
+            clave_acceso,
             numero_factura,
             estado,
             mensajes: mensajes_legibles,
@@ -471,13 +708,14 @@ async fn procesar_respuesta_emision_sri(
     }
 
     info!(
-        clave_acceso = %borrador.clave_acceso,
+        clave_acceso = %clave_acceso,
         numero_factura = %numero_factura,
+        tipo = comprobante.tipo().codigo(),
         estado = estado_final.as_str(),
         "Respuesta SRI procesada"
     );
 
-    let clave_upd = borrador.clave_acceso.clone();
+    let clave_upd = clave_acceso.clone();
     let num_auth_upd = num_auth.clone();
     let fecha_auth_upd = fecha_auth.clone();
     let msgs_upd = mensajes_guardados.clone();
@@ -502,26 +740,28 @@ async fn procesar_respuesta_emision_sri(
     if estado_final == EstadoFactura::Autorizado {
         let db_files = Arc::clone(&db);
         let emisor_files = emisor.clone();
-        let borrador_files = borrador.clone();
+        let comp_files = comprobante.clone();
         let num_auth_files = num_auth.clone();
         let fecha_auth_files = fecha_auth.clone();
         let xml_auth_final = xml_autorizado_str.unwrap_or(xml_firmado);
         let xml_auth_for_mail = xml_auth_final.clone();
 
         let (pdf_path, pdf_bytes_opt, importe_total) = run_blocking(move || {
-            let totales = calcular_totales(&borrador_files).map_err(AppError::Validacion)?;
+            let (_, _, _, importe_total) = comp_files
+                .calcular_resumen_monetario()
+                .map_err(AppError::Validacion)?;
             let xml_auth_path = db_files.rutas.guardar_xml_autorizado(
-                borrador_files.ambiente,
-                borrador_files.fecha_emision,
-                &borrador_files.clave_acceso,
+                comp_files.ambiente(),
+                comp_files.fecha_emision(),
+                comp_files.clave_acceso(),
                 &xml_auth_final,
             )?;
 
             let logo_p = emisor_files.logo_path.as_deref().map(PathBuf::from);
-            let pdf_path = generar_y_guardar_ride(
+            let pdf_path = generar_y_guardar_ride_comprobante(
                 &db_files.rutas,
-                &DatosRide {
-                    factura: &borrador_files,
+                &DatosRideComprobante {
+                    comprobante: &comp_files,
                     numero_autorizacion: num_auth_files.as_deref(),
                     fecha_autorizacion: fecha_auth_files.as_deref(),
                     logo_path: logo_p.as_deref(),
@@ -530,7 +770,7 @@ async fn procesar_respuesta_emision_sri(
 
             let pdf_path_str = pdf_path.to_string_lossy().to_string();
             db_files.actualizar_archivos_factura(
-                &borrador_files.clave_acceso,
+                comp_files.clave_acceso(),
                 None,
                 Some(&xml_auth_path.to_string_lossy()),
                 Some(&pdf_path_str),
@@ -541,7 +781,7 @@ async fn procesar_respuesta_emision_sri(
             } else {
                 None
             };
-            Ok((pdf_path_str, pdf_bytes, totales.importe_total))
+            Ok((pdf_path_str, pdf_bytes, importe_total))
         })
         .await?;
 
@@ -550,9 +790,8 @@ async fn procesar_respuesta_emision_sri(
         if enviar_por_correo
             && let Some(secretos) = secretos
             && let Some(pdf_bytes) = pdf_bytes_opt
-            && let Some(correo_dest) = borrador
-                .correo_comprador
-                .as_deref()
+            && let Some(correo_dest) = comprobante
+                .correo_receptor()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         {
@@ -570,16 +809,16 @@ async fn procesar_respuesta_emision_sri(
             match (smtp_opt, smtp_pass_opt) {
                 (Some(smtp_cfg), Some(smtp_pass)) if smtp_cfg.habilitado => {
                     let total_str = format!("{:.2}", redondear_2(importe_total));
-                    let fecha_str = borrador.fecha_emision.format("%d/%m/%Y").to_string();
+                    let fecha_str = comprobante.fecha_emision().format("%d/%m/%Y").to_string();
                     match enviar_factura_email(
                         &smtp_cfg,
                         &smtp_pass,
                         &AdjuntoFacturaEmail {
                             destinatario: correo_dest,
-                            nombre_destinatario: &borrador.razon_social_comprador,
-                            razon_social_emisor: &borrador.razon_social_emisor,
+                            nombre_destinatario: comprobante.razon_social_receptor(),
+                            razon_social_emisor: comprobante.razon_social_emisor(),
                             numero_factura: &numero_factura,
-                            clave_acceso: &borrador.clave_acceso,
+                            clave_acceso: &clave_acceso,
                             fecha_emision: &fecha_str,
                             importe_total: &total_str,
                             xml_autorizado: xml_auth_for_mail.as_bytes(),
@@ -591,7 +830,7 @@ async fn procesar_respuesta_emision_sri(
                         Ok(()) => {
                             correo_enviado = true;
                             let db_mail = Arc::clone(&db);
-                            let clave_mail = borrador.clave_acceso.clone();
+                            let clave_mail = clave_acceso.clone();
                             if let Err(e) = run_blocking(move || {
                                 db_mail
                                     .marcar_correo_enviado(&clave_mail, true)
@@ -599,11 +838,11 @@ async fn procesar_respuesta_emision_sri(
                             })
                             .await
                             {
-                                warn!(clave_acceso = %borrador.clave_acceso, error = %e, "No se pudo marcar correo_enviado en SQLite");
+                                warn!(clave_acceso = %clave_acceso, error = %e, "No se pudo marcar correo_enviado en SQLite");
                             }
                         }
                         Err(e) => {
-                            warn!(clave_acceso = %borrador.clave_acceso, error = %e, "Falló envío SMTP automático");
+                            warn!(clave_acceso = %clave_acceso, error = %e, "Falló envío SMTP automático");
                             nota_correo = Some(format!("Autorizada, pero falló envío SMTP: {e}"));
                         }
                     }
@@ -619,7 +858,7 @@ async fn procesar_respuesta_emision_sri(
     }
 
     Ok(ResultadoFlujoEmision {
-        clave_acceso: borrador.clave_acceso,
+        clave_acceso,
         numero_factura,
         estado: estado_final,
         mensajes: mensajes_legibles,
@@ -629,31 +868,19 @@ async fn procesar_respuesta_emision_sri(
     })
 }
 
-/// Ejecuta el flujo completo: validar, reservar secuencial, generar XML, firmar, enviar al SRI,
-/// guardar RIDE PDF y enviar por SMTP si aplica.
-pub async fn emitir_factura_completa(
+/// Ejecuta el flujo completo para cualquier tipo de comprobante (`01`, `04`, `07`).
+pub async fn emitir_comprobante_con_cliente(
     db: Arc<SqliteStorage>,
     secretos: Arc<AlmacenSecretos>,
-    solicitud: SolicitudEmision,
-) -> Result<ResultadoFlujoEmision, AppError> {
-    let cliente_sri = ClienteSri::nuevo()?;
-    emitir_factura_completa_con_cliente(db, secretos, solicitud, &cliente_sri, Duration::from_secs(2))
-        .await
-}
-
-/// Variante de [`emitir_factura_completa`] que recibe un [`ClienteSri`] explícito y espera configurable.
-pub async fn emitir_factura_completa_con_cliente(
-    db: Arc<SqliteStorage>,
-    secretos: Arc<AlmacenSecretos>,
-    solicitud: SolicitudEmision,
+    solicitud: SolicitudComprobante,
     cliente_sri: &ClienteSri,
     espera_entre_intentos: Duration,
 ) -> Result<ResultadoFlujoEmision, AppError> {
-    let enviar_por_correo = solicitud.enviar_por_correo;
+    let enviar_por_correo = solicitud.enviar_por_correo();
     let db_prep = Arc::clone(&db);
     let sec_prep = Arc::clone(&secretos);
 
-    let (emisor, borrador, xml_firmado) = run_blocking(move || {
+    let (emisor, comprobante, xml_firmado) = run_blocking(move || {
         let emisor = db_prep.obtener_emisor()?.ok_or_else(|| {
             AppError::Configuracion(
                 "Primero debes configurar los datos del emisor en Configuración.".to_string(),
@@ -685,62 +912,72 @@ pub async fn emitir_factura_completa_con_cliente(
             AppError::Certificado(format!("error al abrir el certificado .p12: {e}"))
         })?;
 
-        // Validar borrador, punto de emisión y generación XML ANTES de reservar secuencial o guardar cliente.
-        validar_precondiciones_emision(&db_prep, &emisor, &solicitud)?;
+        validar_precondiciones_comprobante(&db_prep, &emisor, &solicitud)?;
 
-        let mut cliente_id = solicitud.cliente_id;
-        if solicitud.guardar_cliente
-            && solicitud.tipo_identificacion_comprador != TipoIdentificacion::ConsumidorFinal
-            && let Ok(id) = db_prep.guardar_cliente(&Cliente {
-                id: None,
-                tipo_identificacion: solicitud.tipo_identificacion_comprador,
-                identificacion: solicitud.identificacion_comprador.clone(),
-                razon_social: solicitud.razon_social_comprador.clone(),
-                direccion: solicitud.direccion_comprador.clone(),
-                telefono: None,
-                correo: solicitud.correo_comprador.clone(),
-            })
-        {
-            cliente_id = Some(id);
+        let mut cliente_id = None;
+        if let SolicitudComprobante::Factura(ref fac_sol) = solicitud {
+            cliente_id = fac_sol.cliente_id;
+            if fac_sol.guardar_cliente
+                && fac_sol.tipo_identificacion_comprador != TipoIdentificacion::ConsumidorFinal
+                && let Ok(id) = db_prep.guardar_cliente(&Cliente {
+                    id: None,
+                    tipo_identificacion: fac_sol.tipo_identificacion_comprador,
+                    identificacion: fac_sol.identificacion_comprador.clone(),
+                    razon_social: fac_sol.razon_social_comprador.clone(),
+                    direccion: fac_sol.direccion_comprador.clone(),
+                    telefono: None,
+                    correo: fac_sol.correo_comprador.clone(),
+                })
+            {
+                cliente_id = Some(id);
+            }
         }
 
-        let secuencial_num = db_prep
-            .reservar_siguiente_secuencial(&solicitud.establecimiento, &solicitud.punto_emision)?;
+        let tipo = solicitud.tipo();
+        let secuencial_num = db_prep.reservar_siguiente_secuencial_tipo(
+            solicitud.establecimiento(),
+            solicitud.punto_emision(),
+            tipo,
+        )?;
 
-        let borrador = armar_borrador_factura(&emisor, &solicitud, secuencial_num)?;
-        let totales = calcular_totales(&borrador).map_err(AppError::Validacion)?;
-        let xml_sin_firmar = generar_xml_factura(&borrador)?;
+        let comprobante = armar_comprobante_borrador(&emisor, &solicitud, secuencial_num)?;
+        let (total_sin_impuestos, total_descuento, total_iva, importe_total) = comprobante
+            .calcular_resumen_monetario()
+            .map_err(AppError::Validacion)?;
+        let xml_sin_firmar = generar_xml_comprobante(&comprobante)?;
         let xml_firmado =
-            firmar_xml_xades_bes(&xml_sin_firmar, &cert_firma, solicitud.algoritmo_firma)?;
+            firmar_xml_xades_bes(&xml_sin_firmar, &cert_firma, solicitud.algoritmo_firma())?;
 
         let xml_sin_firmar_path = db_prep.rutas.guardar_xml_sin_firmar(
-            borrador.ambiente,
-            borrador.fecha_emision,
-            &borrador.clave_acceso,
+            comprobante.ambiente(),
+            comprobante.fecha_emision(),
+            comprobante.clave_acceso(),
             &xml_sin_firmar,
         )?;
         let xml_firmado_path = db_prep.rutas.guardar_xml_firmado(
-            borrador.ambiente,
-            borrador.fecha_emision,
-            &borrador.clave_acceso,
+            comprobante.ambiente(),
+            comprobante.fecha_emision(),
+            comprobante.clave_acceso(),
             &xml_firmado,
         )?;
+        let snapshot_json = serde_json::to_string(&comprobante).ok();
 
         db_prep.crear_factura(&FacturaRegistro {
             id: None,
-            clave_acceso: borrador.clave_acceso.clone(),
-            ambiente: borrador.ambiente,
-            establecimiento: borrador.establecimiento.clone(),
-            punto_emision: borrador.punto_emision.clone(),
-            secuencial: borrador.secuencial.clone(),
-            fecha_emision: borrador.fecha_emision,
+            tipo_comprobante: tipo,
+            clave_acceso: comprobante.clave_acceso().to_string(),
+            ambiente: comprobante.ambiente(),
+            establecimiento: comprobante.establecimiento().to_string(),
+            punto_emision: comprobante.punto_emision().to_string(),
+            secuencial: comprobante.secuencial().to_string(),
+            fecha_emision: comprobante.fecha_emision(),
             cliente_id,
-            cliente_identificacion: borrador.identificacion_comprador.clone(),
-            cliente_razon_social: borrador.razon_social_comprador.clone(),
-            total_sin_impuestos: totales.total_sin_impuestos,
-            total_descuento: totales.total_descuento,
-            total_iva: totales.total_iva,
-            importe_total: totales.importe_total,
+            cliente_identificacion: comprobante.identificacion_receptor().to_string(),
+            cliente_razon_social: comprobante.razon_social_receptor().to_string(),
+            total_sin_impuestos,
+            total_descuento,
+            total_iva,
+            importe_total,
             estado: EstadoFactura::Firmado,
             numero_autorizacion: None,
             fecha_autorizacion: None,
@@ -750,22 +987,25 @@ pub async fn emitir_factura_completa_con_cliente(
             xml_autorizado_path: None,
             ride_pdf_path: None,
             correo_enviado: false,
+            snapshot_json,
         })?;
 
         info!(
-            clave_acceso = %borrador.clave_acceso,
-            secuencial = %borrador.secuencial,
+            tipo = tipo.codigo(),
+            clave_acceso = %comprobante.clave_acceso(),
+            secuencial = %comprobante.secuencial(),
             "Comprobante firmado y registrado localmente"
         );
-        Ok((emisor, borrador, xml_firmado))
+        Ok((emisor, comprobante, xml_firmado))
     })
     .await?;
 
+    let clave_acceso = comprobante.clave_acceso().to_string();
     let res_sri = match cliente_sri
         .emitir_y_autorizar(
-            borrador.ambiente,
+            comprobante.ambiente(),
             &xml_firmado,
-            &borrador.clave_acceso,
+            &clave_acceso,
             4,
             espera_entre_intentos,
         )
@@ -773,9 +1013,9 @@ pub async fn emitir_factura_completa_con_cliente(
     {
         Ok(res) => res,
         Err(err) => {
-            error!(clave_acceso = %borrador.clave_acceso, error = %err, "Error SOAP al emitir al SRI");
+            error!(clave_acceso = %clave_acceso, error = %err, "Error SOAP al emitir al SRI");
             let db_err = Arc::clone(&db);
-            let clave = borrador.clave_acceso.clone();
+            let clave = clave_acceso.clone();
             let err_txt = err.to_string();
             let _ = run_blocking(move || {
                 db_err
@@ -805,10 +1045,40 @@ pub async fn emitir_factura_completa_con_cliente(
         db,
         Some(secretos),
         emisor,
-        borrador,
+        comprobante,
         xml_firmado,
         res_sri,
         enviar_por_correo,
+    )
+    .await
+}
+
+/// Ejecuta el flujo completo: validar, reservar secuencial, generar XML, firmar, enviar al SRI,
+/// guardar RIDE PDF y enviar por SMTP si aplica.
+pub async fn emitir_factura_completa(
+    db: Arc<SqliteStorage>,
+    secretos: Arc<AlmacenSecretos>,
+    solicitud: SolicitudEmision,
+) -> Result<ResultadoFlujoEmision, AppError> {
+    let cliente_sri = ClienteSri::nuevo()?;
+    emitir_factura_completa_con_cliente(db, secretos, solicitud, &cliente_sri, Duration::from_secs(2))
+        .await
+}
+
+/// Variante de [`emitir_factura_completa`] que recibe un [`ClienteSri`] explícito y espera configurable.
+pub async fn emitir_factura_completa_con_cliente(
+    db: Arc<SqliteStorage>,
+    secretos: Arc<AlmacenSecretos>,
+    solicitud: SolicitudEmision,
+    cliente_sri: &ClienteSri,
+    espera_entre_intentos: Duration,
+) -> Result<ResultadoFlujoEmision, AppError> {
+    emitir_comprobante_con_cliente(
+        db,
+        secretos,
+        SolicitudComprobante::Factura(solicitud),
+        cliente_sri,
+        espera_entre_intentos,
     )
     .await
 }
@@ -858,8 +1128,8 @@ pub async fn reenviar_factura_al_sri_con_cliente(
         let emisor = db_load
             .obtener_emisor()?
             .ok_or_else(|| AppError::Configuracion("Falta configuración del emisor.".to_string()))?;
-        let borrador = reconstruir_borrador_desde_xml(&xml_firmado, &emisor, &reg)?;
-        Ok((reg, emisor, borrador, xml_firmado))
+        let comprobante = reconstruir_comprobante_desde_registro(&reg, &xml_firmado, &emisor)?;
+        Ok((reg, emisor, comprobante, xml_firmado))
     })
     .await?;
 
@@ -986,12 +1256,12 @@ pub async fn reconsultar_autorizacion_factura_con_cliente(
                     &xml_str,
                 )?;
 
-                if let Ok(borrador) = reconstruir_borrador_desde_xml(&xml_str, &emisor, &reg_save) {
+                if let Ok(comp) = reconstruir_comprobante_desde_registro(&reg_save, &xml_str, &emisor) {
                     let logo_p = emisor.logo_path.as_deref().map(PathBuf::from);
-                    let pdf_path = generar_y_guardar_ride(
+                    let pdf_path = generar_y_guardar_ride_comprobante(
                         &db_save.rutas,
-                        &DatosRide {
-                            factura: &borrador,
+                        &DatosRideComprobante {
+                            comprobante: &comp,
                             numero_autorizacion: num_auth.as_deref(),
                             fecha_autorizacion: fecha_auth.as_deref(),
                             logo_path: logo_p.as_deref(),
@@ -1042,13 +1312,13 @@ pub fn generar_ride_desde_registro(
         .obtener_emisor()?
         .ok_or_else(|| AppError::Configuracion("Falta configuración del emisor.".to_string()))?;
     let xml = leer_xml_registro(&reg)?;
-    let borrador = reconstruir_borrador_desde_xml(&xml, &emisor, &reg)?;
+    let comp = reconstruir_comprobante_desde_registro(&reg, &xml, &emisor)?;
     let logo_p = emisor.logo_path.as_deref().map(PathBuf::from);
 
-    let pdf_path = generar_y_guardar_ride(
+    let pdf_path = generar_y_guardar_ride_comprobante(
         &db.rutas,
-        &DatosRide {
-            factura: &borrador,
+        &DatosRideComprobante {
+            comprobante: &comp,
             numero_autorizacion: reg.numero_autorizacion.as_deref(),
             fecha_autorizacion: reg.fecha_autorizacion.as_deref(),
             logo_path: logo_p.as_deref(),
@@ -1092,18 +1362,18 @@ pub async fn reenviar_factura_email(
             })?;
 
         let xml = leer_xml_registro(&reg)?;
-        let borrador = reconstruir_borrador_desde_xml(&xml, &emisor, &reg)?;
+        let comp = reconstruir_comprobante_desde_registro(&reg, &xml, &emisor)?;
         let destinatario = correo_destino_override
-            .or(borrador.correo_comprador.clone())
+            .or_else(|| comp.correo_receptor().map(ToString::to_string))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                AppError::Validacion("La factura no tiene correo de destino.".to_string())
+                AppError::Validacion("El comprobante no tiene correo de destino.".to_string())
             })?;
 
         let logo_p = emisor.logo_path.as_deref().map(PathBuf::from);
-        let pdf_bytes = generar_ride_pdf(&DatosRide {
-            factura: &borrador,
+        let pdf_bytes = generar_ride_comprobante_pdf(&DatosRideComprobante {
+            comprobante: &comp,
             numero_autorizacion: reg.numero_autorizacion.as_deref(),
             fecha_autorizacion: reg.fecha_autorizacion.as_deref(),
             logo_path: logo_p.as_deref(),
@@ -1159,13 +1429,26 @@ pub fn cargar_detalles_para_duplicar(
         .obtener_emisor()?
         .ok_or_else(|| AppError::Configuracion("Falta configuración del emisor.".to_string()))?;
     let xml = leer_xml_registro(&reg)?;
-    let borrador = reconstruir_borrador_desde_xml(&xml, &emisor, &reg)?;
-    Ok((
-        reg,
-        borrador.detalles,
-        borrador.direccion_comprador,
-        borrador.correo_comprador,
-    ))
+    let comp = reconstruir_comprobante_desde_registro(&reg, &xml, &emisor)?;
+    let (detalles, dir, correo) = match comp {
+        ComprobanteBorrador::Factura(b) => (b.detalles, b.direccion_comprador, b.correo_comprador),
+        ComprobanteBorrador::NotaCredito(nc) => (nc.detalles, None, nc.correo_comprador),
+        ComprobanteBorrador::Retencion(r) => (vec![], None, r.correo_sujeto),
+    };
+    Ok((reg, detalles, dir, correo))
+}
+
+fn reconstruir_comprobante_desde_registro(
+    reg: &FacturaRegistro,
+    xml: &str,
+    emisor: &ConfigEmisor,
+) -> Result<ComprobanteBorrador, AppError> {
+    if let Some(json) = reg.snapshot_json.as_deref()
+        && let Ok(comp) = serde_json::from_str::<ComprobanteBorrador>(json)
+    {
+        return Ok(comp);
+    }
+    reconstruir_borrador_desde_xml(xml, emisor, reg).map(ComprobanteBorrador::Factura)
 }
 
 /// Exporta el catálogo de clientes a CSV RFC-4180.
@@ -1588,6 +1871,8 @@ mod tests {
             guardar_cliente: true,
             forma_pago_codigo: "01".to_string(),
             plazo_dias: 0,
+            propina: Decimal::ZERO,
+            formas_pago: vec![],
             detalles: vec![DetalleFactura {
                 codigo_principal: "P01".to_string(),
                 codigo_auxiliar: Some("AUX1".to_string()),
@@ -1677,6 +1962,7 @@ mod tests {
 
         let reg = FacturaRegistro {
             id: None,
+            tipo_comprobante: TipoComprobante::Factura,
             clave_acceso: "1212202601179001691900110010010000000011234567810".to_string(),
             ambiente: Ambiente::Pruebas,
             establecimiento: "001".to_string(),
@@ -1699,6 +1985,7 @@ mod tests {
             xml_autorizado_path: None,
             ride_pdf_path: None,
             correo_enviado: false,
+            snapshot_json: None,
         };
         assert!(leer_xml_registro(&reg).is_err());
 
@@ -2357,6 +2644,132 @@ mod tests {
 
         assert!(services.generar_ride("inexistente".to_string()).await.is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn emite_nota_credito_y_retencion_con_snapshot_json() {
+        let dir = temp_dir("multi_comprobante");
+        let p12_path = dir.join("cert.p12");
+        crear_p12(&p12_path, "pw123");
+
+        let db = Arc::new(SqliteStorage::abrir(RutasApp::en_directorio(&dir).unwrap()).unwrap());
+        let secretos = Arc::new(AlmacenSecretos::solo_en_memoria());
+        db.guardar_emisor(&emisor_demo(Some(p12_path.to_string_lossy().to_string())))
+            .unwrap();
+        secretos.guardar(SECRETO_P12_PASSWORD, "pw123").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let soap_addr = listener.local_addr().unwrap();
+        let soap_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0_u8; 16384];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.contains("POST /rec") {
+                        r#"<RespuestaRecepcionComprobante><estado>RECIBIDA</estado></RespuestaRecepcionComprobante>"#
+                    } else {
+                        r#"<RespuestaAutorizacionComprobante><autorizacion><estado>AUTORIZADO</estado><numeroAutorizacion>99887766</numeroAutorizacion><fechaAutorizacion>2026-12-12T18:00:00-05:00</fechaAutorizacion></autorizacion></RespuestaAutorizacionComprobante>"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cli = ClienteSri::con_endpoints(
+            format!("http://{soap_addr}/rec"),
+            format!("http://{soap_addr}/auth"),
+        )
+        .unwrap();
+
+        let fecha = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        // 1. Nota de Crédito (04)
+        let res_nc = emitir_comprobante_con_cliente(
+            Arc::clone(&db),
+            Arc::clone(&secretos),
+            SolicitudComprobante::NotaCredito(SolicitudNotaCredito {
+                establecimiento: "001".to_string(),
+                punto_emision: "001".to_string(),
+                fecha_emision: fecha,
+                tipo_identificacion_comprador: TipoIdentificacion::Cedula,
+                razon_social_comprador: "JUAN PEREZ".to_string(),
+                identificacion_comprador: "1710034065".to_string(),
+                correo_comprador: None,
+                cod_doc_modificado: "01".to_string(),
+                num_doc_modificado: "001-001-000000001".to_string(),
+                fecha_emision_doc_sustento: fecha,
+                motivo: "Devolución".to_string(),
+                detalles: vec![DetalleFactura {
+                    codigo_principal: "P01".to_string(),
+                    codigo_auxiliar: None,
+                    descripcion: "Servicio devuelto".to_string(),
+                    cantidad: Decimal::ONE,
+                    precio_unitario: Decimal::from(50),
+                    descuento: Decimal::ZERO,
+                    tarifa_iva: TarifaIva::Quince,
+                }],
+                info_adicional: vec![],
+                algoritmo_firma: AlgoritmoFirma::Sha256,
+                enviar_por_correo: false,
+            }),
+            &cli,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_nc.estado, EstadoFactura::Autorizado);
+        assert!(res_nc.ride_pdf_path.is_some());
+
+        // 2. Retención (07) con secuencial independiente 000000001
+        let res_ret = emitir_comprobante_con_cliente(
+            Arc::clone(&db),
+            Arc::clone(&secretos),
+            SolicitudComprobante::Retencion(SolicitudRetencion {
+                establecimiento: "001".to_string(),
+                punto_emision: "001".to_string(),
+                fecha_emision: fecha,
+                tipo_identificacion_sujeto: TipoIdentificacion::Ruc,
+                razon_social_sujeto: "PROVEEDOR S.A.".to_string(),
+                identificacion_sujeto: "1790016919001".to_string(),
+                correo_sujeto: None,
+                periodo_fiscal: "12/2026".to_string(),
+                impuestos: vec![ImpuestoRetencion {
+                    codigo: "1".to_string(),
+                    codigo_retencion: "303".to_string(),
+                    base_imponible: Decimal::from(100),
+                    porcentaje_retener: Decimal::from(10),
+                    cod_doc_sustento: "01".to_string(),
+                    num_doc_sustento: "001001000000001".to_string(),
+                    fecha_emision_doc_sustento: fecha,
+                }],
+                info_adicional: vec![],
+                algoritmo_firma: AlgoritmoFirma::Sha256,
+                enviar_por_correo: false,
+            }),
+            &cli,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_ret.estado, EstadoFactura::Autorizado);
+        assert_eq!(res_ret.numero_factura, "001-001-000000001");
+
+        // Verificar snapshot_json persistido y regeneración de RIDE desde snapshot tras borrar PDF
+        let reg_nc = db.obtener_factura_por_clave(&res_nc.clave_acceso).unwrap().unwrap();
+        assert_eq!(reg_nc.tipo_comprobante, TipoComprobante::NotaCredito);
+        assert!(reg_nc.snapshot_json.is_some());
+        fs::remove_file(res_nc.ride_pdf_path.as_deref().unwrap()).unwrap();
+        assert!(generar_ride_desde_registro(&db, &res_nc.clave_acceso).unwrap().exists());
+
+        soap_srv.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }

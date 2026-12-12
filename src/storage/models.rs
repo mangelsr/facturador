@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{Ambiente, TarifaIva, TipoIdentificacion};
+use crate::domain::{Ambiente, TarifaIva, TipoComprobante, TipoIdentificacion};
 
 /// Estado del ciclo de vida de una factura en la base de datos local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,13 +71,15 @@ pub struct ConfigSmtp {
     pub habilitado: bool,
 }
 
-/// Punto de emisión y control de secuenciales.
+/// Punto de emisión y control de secuenciales por tipo de comprobante.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PuntoEmision {
     pub id: i64,
     pub establecimiento: String,
     pub punto_emision: String,
     pub siguiente_secuencial: u32,
+    pub siguiente_secuencial_nc: u32,
+    pub siguiente_secuencial_ret: u32,
     pub activo: bool,
 }
 
@@ -114,10 +116,11 @@ pub struct MensajeSriGuardado {
     pub tipo: String,
 }
 
-/// Registro histórico de factura emitida o en proceso.
+/// Registro histórico de comprobante emitido o en proceso.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FacturaRegistro {
     pub id: Option<i64>,
+    pub tipo_comprobante: TipoComprobante,
     pub clave_acceso: String,
     pub ambiente: Ambiente,
     pub establecimiento: String,
@@ -140,15 +143,18 @@ pub struct FacturaRegistro {
     pub xml_autorizado_path: Option<String>,
     pub ride_pdf_path: Option<String>,
     pub correo_enviado: bool,
+    pub snapshot_json: Option<String>,
 }
 
-/// Criterios de búsqueda para listar facturas en el historial.
+/// Criterios de búsqueda para listar comprobantes en el historial.
 #[derive(Debug, Clone, Default)]
 pub struct FiltroFacturas {
     pub texto: Option<String>,
+    pub tipo_comprobante: Option<TipoComprobante>,
     pub estado: Option<EstadoFactura>,
     pub ambiente: Option<Ambiente>,
     pub fecha_desde: Option<NaiveDate>,
     pub fecha_hasta: Option<NaiveDate>,
     pub limite: Option<usize>,
+    pub offset: Option<usize>,
 }

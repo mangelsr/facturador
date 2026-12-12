@@ -51,11 +51,19 @@ pub enum CatalogosMessage {
     LimpiarFormProducto,
     ExportarProductosCsv,
     ImportarProductosCsv,
+    PaginaClientesAnterior,
+    PaginaClientesSiguiente,
+    PaginaProductosAnterior,
+    PaginaProductosSiguiente,
 }
+
+pub const POR_PAGINA_CATALOGO: usize = 25;
 
 pub struct CatalogosState {
     pub sub_tab: SubTabCatalogo,
     pub clientes: Vec<Cliente>,
+    pub total_clientes: usize,
+    pub pagina_clientes: usize,
     pub filtro_clientes: String,
     pub cli_tipo: TipoIdentificacion,
     pub cli_ident: String,
@@ -64,6 +72,8 @@ pub struct CatalogosState {
     pub cli_tel: String,
     pub cli_correo: String,
     pub productos: Vec<Producto>,
+    pub total_productos: usize,
+    pub pagina_productos: usize,
     pub filtro_productos: String,
     pub prod_codigo: String,
     pub prod_aux: String,
@@ -78,6 +88,8 @@ impl Default for CatalogosState {
         Self {
             sub_tab: SubTabCatalogo::Clientes,
             clientes: Vec::new(),
+            total_clientes: 0,
+            pagina_clientes: 0,
             filtro_clientes: String::new(),
             cli_tipo: TipoIdentificacion::Cedula,
             cli_ident: String::new(),
@@ -86,6 +98,8 @@ impl Default for CatalogosState {
             cli_tel: String::new(),
             cli_correo: String::new(),
             productos: Vec::new(),
+            total_productos: 0,
+            pagina_productos: 0,
             filtro_productos: String::new(),
             prod_codigo: String::new(),
             prod_aux: String::new(),
@@ -209,19 +223,25 @@ pub fn update_catalogos_local(state: &mut CatalogosState, msg: CatalogosMessage)
         | CatalogosMessage::GuardarProducto
         | CatalogosMessage::EliminarProducto(_)
         | CatalogosMessage::ExportarProductosCsv
-        | CatalogosMessage::ImportarProductosCsv => {}
+        | CatalogosMessage::ImportarProductosCsv
+        | CatalogosMessage::PaginaClientesAnterior
+        | CatalogosMessage::PaginaClientesSiguiente
+        | CatalogosMessage::PaginaProductosAnterior
+        | CatalogosMessage::PaginaProductosSiguiente => {}
     }
 }
 
 pub fn view_catalogos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
+    let total_cli = state.total_clientes.max(state.clientes.len());
+    let total_prod = state.total_productos.max(state.productos.len());
     let tabs = row![
         tab_btn(
-            format!("Clientes ({})", state.clientes.len()),
+            format!("Clientes ({total_cli})"),
             SubTabCatalogo::Clientes,
             state.sub_tab
         ),
         tab_btn(
-            format!("Productos y Servicios ({})", state.productos.len()),
+            format!("Productos y Servicios ({total_prod})"),
             SubTabCatalogo::Productos,
             state.sub_tab
         ),
@@ -334,6 +354,12 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
             continue;
         }
         let id = c.id.unwrap_or_default();
+        let mut del_btn = button(text("Eliminar").size(12))
+            .padding([5, 10])
+            .style(danger_soft_btn_style);
+        if c.id.is_some() {
+            del_btn = del_btn.on_press(CatalogosMessage::EliminarCliente(id));
+        }
         filas = filas.push(
             container(
                 row![
@@ -349,10 +375,7 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
                         .padding([5, 10])
                         .style(secondary_btn_style)
                         .on_press(CatalogosMessage::EditarCliente(idx)),
-                    button(text("Eliminar").size(12))
-                        .padding([5, 10])
-                        .style(danger_soft_btn_style)
-                        .on_press(CatalogosMessage::EliminarCliente(id)),
+                    del_btn,
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -362,6 +385,16 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
         );
     }
 
+    let total_cli = state.total_clientes.max(state.clientes.len());
+    let paginacion = paginacion_bar(
+        state.pagina_clientes,
+        state.clientes.len(),
+        total_cli,
+        POR_PAGINA_CATALOGO,
+        CatalogosMessage::PaginaClientesAnterior,
+        CatalogosMessage::PaginaClientesSiguiente,
+    );
+
     column![
         form,
         text_input("Filtrar clientes por identificación o nombre...", &state.filtro_clientes)
@@ -369,9 +402,46 @@ fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage>
             .on_input(CatalogosMessage::BuscarClientesChanged),
         rule::horizontal(1),
         scrollable(filas).height(Length::Fill),
+        paginacion,
     ]
     .spacing(10)
     .height(Length::Fill)
+    .into()
+}
+
+fn paginacion_bar<'a>(
+    pagina: usize,
+    en_pagina: usize,
+    total: usize,
+    por_pagina: usize,
+    msg_prev: CatalogosMessage,
+    msg_next: CatalogosMessage,
+) -> Element<'a, CatalogosMessage> {
+    let inicio = if en_pagina == 0 { 0 } else { pagina * por_pagina + 1 };
+    let fin = pagina * por_pagina + en_pagina;
+    let mut prev = button(text("Anterior").size(12))
+        .padding([5, 10])
+        .style(secondary_btn_style);
+    if pagina > 0 {
+        prev = prev.on_press(msg_prev);
+    }
+    let mut next = button(text("Siguiente").size(12))
+        .padding([5, 10])
+        .style(secondary_btn_style);
+    if fin < total {
+        next = next.on_press(msg_next);
+    }
+    row![
+        text(format!("Mostrando {inicio}-{fin} de {total}"))
+            .size(12)
+            .style(text_muted_style),
+        space::horizontal(),
+        prev,
+        text(format!("Página {}", pagina + 1)).size(12),
+        next,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
     .into()
 }
 
@@ -442,6 +512,12 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
             continue;
         }
         let id = p.id.unwrap_or_default();
+        let mut del_btn = button(text("Eliminar").size(12))
+            .padding([5, 10])
+            .style(danger_soft_btn_style);
+        if p.id.is_some() {
+            del_btn = del_btn.on_press(CatalogosMessage::EliminarProducto(id));
+        }
         filas = filas.push(
             container(
                 row![
@@ -461,10 +537,7 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
                         .padding([5, 10])
                         .style(secondary_btn_style)
                         .on_press(CatalogosMessage::EditarProducto(idx)),
-                    button(text("Eliminar").size(12))
-                        .padding([5, 10])
-                        .style(danger_soft_btn_style)
-                        .on_press(CatalogosMessage::EliminarProducto(id)),
+                    del_btn,
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -474,6 +547,16 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
         );
     }
 
+    let total_prod = state.total_productos.max(state.productos.len());
+    let paginacion = paginacion_bar(
+        state.pagina_productos,
+        state.productos.len(),
+        total_prod,
+        POR_PAGINA_CATALOGO,
+        CatalogosMessage::PaginaProductosAnterior,
+        CatalogosMessage::PaginaProductosSiguiente,
+    );
+
     column![
         form,
         text_input("Filtrar productos por código o descripción...", &state.filtro_productos)
@@ -481,6 +564,7 @@ fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage
             .on_input(CatalogosMessage::BuscarProductosChanged),
         rule::horizontal(1),
         scrollable(filas).height(Length::Fill),
+        paginacion,
     ]
     .spacing(10)
     .height(Length::Fill)

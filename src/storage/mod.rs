@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, param
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::domain::{Ambiente, TarifaIva, TipoIdentificacion};
+use crate::domain::{Ambiente, TarifaIva, TipoComprobante, TipoIdentificacion};
 use crate::storage::files::RutasApp;
 use crate::storage::migrations::aplicar_migraciones;
 use crate::storage::models::{
@@ -326,7 +326,8 @@ impl SqliteStorage {
     pub fn listar_puntos_emision(&self) -> Result<Vec<PuntoEmision>, StorageError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, establecimiento, punto_emision, siguiente_secuencial, activo
+            "SELECT id, establecimiento, punto_emision, siguiente_secuencial,
+                    siguiente_secuencial_nc, siguiente_secuencial_ret, activo
              FROM puntos_emision ORDER BY establecimiento, punto_emision",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -335,13 +336,15 @@ impl SqliteStorage {
                 establecimiento: r.get(1)?,
                 punto_emision: r.get(2)?,
                 siguiente_secuencial: r.get::<_, i64>(3)? as u32,
-                activo: r.get::<_, i64>(4)? != 0,
+                siguiente_secuencial_nc: r.get::<_, i64>(4)? as u32,
+                siguiente_secuencial_ret: r.get::<_, i64>(5)? as u32,
+                activo: r.get::<_, i64>(6)? != 0,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
-    /// Ajusta o crea un punto de emisión con el siguiente secuencial deseado.
+    /// Ajusta o crea un punto de emisión con el siguiente secuencial deseado para Facturas (`01`).
     pub fn guardar_punto_emision(
         &self,
         establecimiento: &str,
@@ -360,21 +363,66 @@ impl SqliteStorage {
         Ok(())
     }
 
+    /// Ajusta o crea un punto de emisión especificando secuenciales iniciales para Factura (`01`), NC (`04`) y Retención (`07`).
+    pub fn guardar_punto_emision_completo(
+        &self,
+        establecimiento: &str,
+        punto_emision: &str,
+        sec_fac: u32,
+        sec_nc: u32,
+        sec_ret: u32,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO puntos_emision (
+                establecimiento, punto_emision, siguiente_secuencial,
+                siguiente_secuencial_nc, siguiente_secuencial_ret, activo
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 1)
+             ON CONFLICT(establecimiento, punto_emision) DO UPDATE SET
+                siguiente_secuencial = excluded.siguiente_secuencial,
+                siguiente_secuencial_nc = excluded.siguiente_secuencial_nc,
+                siguiente_secuencial_ret = excluded.siguiente_secuencial_ret,
+                activo = 1",
+            params![
+                establecimiento,
+                punto_emision,
+                i64::from(sec_fac.max(1)),
+                i64::from(sec_nc.max(1)),
+                i64::from(sec_ret.max(1)),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Reserva e incrementa atómicamente el siguiente secuencial disponible en una transacción IMMEDIATE.
     pub fn reservar_siguiente_secuencial(
         &self,
         establecimiento: &str,
         punto_emision: &str,
     ) -> Result<u32, StorageError> {
+        self.reservar_siguiente_secuencial_tipo(establecimiento, punto_emision, TipoComprobante::Factura)
+    }
+
+    /// Reserva e incrementa atómicamente el siguiente secuencial para el tipo de comprobante indicado.
+    pub fn reservar_siguiente_secuencial_tipo(
+        &self,
+        establecimiento: &str,
+        punto_emision: &str,
+        tipo: TipoComprobante,
+    ) -> Result<u32, StorageError> {
+        let col = match tipo {
+            TipoComprobante::Factura => "siguiente_secuencial",
+            TipoComprobante::NotaCredito => "siguiente_secuencial_nc",
+            TipoComprobante::Retencion => "siguiente_secuencial_ret",
+        };
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let query_sql = format!(
+            "SELECT {col} FROM puntos_emision
+             WHERE establecimiento = ?1 AND punto_emision = ?2 AND activo = 1"
+        );
         let actual: Option<i64> = tx
-            .query_row(
-                "SELECT siguiente_secuencial FROM puntos_emision
-                 WHERE establecimiento = ?1 AND punto_emision = ?2 AND activo = 1",
-                params![establecimiento, punto_emision],
-                |r| r.get(0),
-            )
+            .query_row(&query_sql, params![establecimiento, punto_emision], |r| r.get(0))
             .optional()?;
 
         let Some(seq) = actual else {
@@ -384,11 +432,11 @@ impl SqliteStorage {
             ));
         };
 
-        tx.execute(
-            "UPDATE puntos_emision SET siguiente_secuencial = ?1
-             WHERE establecimiento = ?2 AND punto_emision = ?3",
-            params![seq + 1, establecimiento, punto_emision],
-        )?;
+        let update_sql = format!(
+            "UPDATE puntos_emision SET {col} = ?1
+             WHERE establecimiento = ?2 AND punto_emision = ?3"
+        );
+        tx.execute(&update_sql, params![seq + 1, establecimiento, punto_emision])?;
         tx.commit()?;
         Ok(seq as u32)
     }
@@ -430,16 +478,33 @@ impl SqliteStorage {
     }
 
     pub fn buscar_clientes(&self, consulta: &str) -> Result<Vec<Cliente>, StorageError> {
+        let (rows, _) = self.buscar_clientes_paginado(consulta, 100, 0)?;
+        Ok(rows)
+    }
+
+    pub fn buscar_clientes_paginado(
+        &self,
+        consulta: &str,
+        limite: usize,
+        offset: usize,
+    ) -> Result<(Vec<Cliente>, usize), StorageError> {
         let conn = self.conn()?;
         let patron = format!("%{}%", consulta.trim());
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM clientes
+             WHERE identificacion LIKE ?1 OR razon_social LIKE ?1",
+            params![&patron],
+            |r| r.get(0),
+        )?;
+
         let mut stmt = conn.prepare(
             "SELECT id, tipo_identificacion, identificacion, razon_social, direccion, telefono, correo
              FROM clientes
              WHERE identificacion LIKE ?1 OR razon_social LIKE ?1
              ORDER BY razon_social ASC
-             LIMIT 100",
+             LIMIT ?2 OFFSET ?3",
         )?;
-        let raw_rows = stmt.query_map(params![patron], |r| {
+        let raw_rows = stmt.query_map(params![&patron, limite as i64, offset as i64], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -464,7 +529,7 @@ impl SqliteStorage {
                 correo,
             });
         }
-        Ok(out)
+        Ok((out, total.max(0) as usize))
     }
 
     pub fn eliminar_cliente(&self, id: i64) -> Result<(), StorageError> {
@@ -510,16 +575,33 @@ impl SqliteStorage {
     }
 
     pub fn buscar_productos(&self, consulta: &str) -> Result<Vec<Producto>, StorageError> {
+        let (rows, _) = self.buscar_productos_paginado(consulta, 100, 0)?;
+        Ok(rows)
+    }
+
+    pub fn buscar_productos_paginado(
+        &self,
+        consulta: &str,
+        limite: usize,
+        offset: usize,
+    ) -> Result<(Vec<Producto>, usize), StorageError> {
         let conn = self.conn()?;
         let patron = format!("%{}%", consulta.trim());
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM productos
+             WHERE activo = 1 AND (codigo_principal LIKE ?1 OR descripcion LIKE ?1)",
+            params![&patron],
+            |r| r.get(0),
+        )?;
+
         let mut stmt = conn.prepare(
             "SELECT id, codigo_principal, codigo_auxiliar, descripcion, precio_unitario, tarifa_iva, activo
              FROM productos
              WHERE activo = 1 AND (codigo_principal LIKE ?1 OR descripcion LIKE ?1)
              ORDER BY descripcion ASC
-             LIMIT 100",
+             LIMIT ?2 OFFSET ?3",
         )?;
-        let raw_rows = stmt.query_map(params![patron], |r| {
+        let raw_rows = stmt.query_map(params![&patron, limite as i64, offset as i64], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -545,7 +627,7 @@ impl SqliteStorage {
                 activo: activo != 0,
             });
         }
-        Ok(out)
+        Ok((out, total.max(0) as usize))
     }
 
     pub fn eliminar_producto(&self, id: i64) -> Result<(), StorageError> {
@@ -566,21 +648,22 @@ impl SqliteStorage {
 
         conn.execute(
             "INSERT INTO facturas (
-                clave_acceso, ambiente, establecimiento, punto_emision, secuencial, fecha_emision,
+                tipo_comprobante, clave_acceso, ambiente, establecimiento, punto_emision, secuencial, fecha_emision,
                 cliente_id, cliente_identificacion, cliente_razon_social,
                 total_sin_impuestos, total_descuento, total_iva, importe_total,
                 estado, numero_autorizacion, fecha_autorizacion, mensajes_sri,
                 xml_sin_firmar_path, xml_firmado_path, xml_autorizado_path, ride_pdf_path,
-                correo_enviado, creado_en, actualizado_en
+                correo_enviado, snapshot_json, creado_en, actualizado_en
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9,
-                ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17,
-                ?18, ?19, ?20, ?21,
-                ?22, ?23, ?23
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14,
+                ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22,
+                ?23, ?24, ?25, ?25
              )",
             params![
+                reg.tipo_comprobante.codigo(),
                 reg.clave_acceso,
                 ambiente_to_db(reg.ambiente),
                 reg.establecimiento,
@@ -603,6 +686,7 @@ impl SqliteStorage {
                 reg.xml_autorizado_path,
                 reg.ride_pdf_path,
                 if reg.correo_enviado { 1 } else { 0 },
+                reg.snapshot_json,
                 ahora,
             ],
         )?;
@@ -677,29 +761,34 @@ impl SqliteStorage {
 
     fn map_factura_row(r: &rusqlite::Row<'_>) -> Result<FacturaRegistro, StorageError> {
         let id: i64 = r.get(0)?;
-        let clave_acceso: String = r.get(1)?;
-        let ambiente_s: String = r.get(2)?;
-        let establecimiento: String = r.get(3)?;
-        let punto_emision: String = r.get(4)?;
-        let secuencial: String = r.get(5)?;
-        let fecha_s: String = r.get(6)?;
-        let cliente_id: Option<i64> = r.get(7)?;
-        let cliente_identificacion: String = r.get(8)?;
-        let cliente_razon_social: String = r.get(9)?;
-        let total_sin_imp_s: String = r.get(10)?;
-        let total_desc_s: String = r.get(11)?;
-        let total_iva_s: String = r.get(12)?;
-        let importe_total_s: String = r.get(13)?;
-        let estado_s: String = r.get(14)?;
-        let numero_autorizacion: Option<String> = r.get(15)?;
-        let fecha_autorizacion: Option<String> = r.get(16)?;
-        let mensajes_json: String = r.get(17)?;
-        let xml_sin_firmar_path: Option<String> = r.get(18)?;
-        let xml_firmado_path: Option<String> = r.get(19)?;
-        let xml_autorizado_path: Option<String> = r.get(20)?;
-        let ride_pdf_path: Option<String> = r.get(21)?;
-        let correo_enviado: i64 = r.get(22)?;
+        let tipo_cod: String = r.get(1)?;
+        let clave_acceso: String = r.get(2)?;
+        let ambiente_s: String = r.get(3)?;
+        let establecimiento: String = r.get(4)?;
+        let punto_emision: String = r.get(5)?;
+        let secuencial: String = r.get(6)?;
+        let fecha_s: String = r.get(7)?;
+        let cliente_id: Option<i64> = r.get(8)?;
+        let cliente_identificacion: String = r.get(9)?;
+        let cliente_razon_social: String = r.get(10)?;
+        let total_sin_imp_s: String = r.get(11)?;
+        let total_desc_s: String = r.get(12)?;
+        let total_iva_s: String = r.get(13)?;
+        let importe_total_s: String = r.get(14)?;
+        let estado_s: String = r.get(15)?;
+        let numero_autorizacion: Option<String> = r.get(16)?;
+        let fecha_autorizacion: Option<String> = r.get(17)?;
+        let mensajes_json: String = r.get(18)?;
+        let xml_sin_firmar_path: Option<String> = r.get(19)?;
+        let xml_firmado_path: Option<String> = r.get(20)?;
+        let xml_autorizado_path: Option<String> = r.get(21)?;
+        let ride_pdf_path: Option<String> = r.get(22)?;
+        let correo_enviado: i64 = r.get(23)?;
+        let snapshot_json: Option<String> = r.get(24)?;
 
+        let tipo_comprobante = TipoComprobante::from_codigo(&tipo_cod).ok_or_else(|| {
+            StorageError::DatosInvalidos(format!("tipo de comprobante desconocido: {tipo_cod}"))
+        })?;
         let estado = EstadoFactura::from_db(&estado_s).ok_or_else(|| {
             StorageError::DatosInvalidos(format!("estado de factura desconocido: {estado_s}"))
         })?;
@@ -708,6 +797,7 @@ impl SqliteStorage {
 
         Ok(FacturaRegistro {
             id: Some(id),
+            tipo_comprobante,
             clave_acceso,
             ambiente: ambiente_from_db(&ambiente_s)?,
             establecimiento,
@@ -730,6 +820,7 @@ impl SqliteStorage {
             xml_autorizado_path,
             ride_pdf_path,
             correo_enviado: correo_enviado != 0,
+            snapshot_json,
         })
     }
 
@@ -739,12 +830,12 @@ impl SqliteStorage {
     ) -> Result<Option<FacturaRegistro>, StorageError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, clave_acceso, ambiente, establecimiento, punto_emision, secuencial, fecha_emision,
+            "SELECT id, tipo_comprobante, clave_acceso, ambiente, establecimiento, punto_emision, secuencial, fecha_emision,
                     cliente_id, cliente_identificacion, cliente_razon_social,
                     total_sin_impuestos, total_descuento, total_iva, importe_total,
                     estado, numero_autorizacion, fecha_autorizacion, mensajes_sri,
                     xml_sin_firmar_path, xml_firmado_path, xml_autorizado_path, ride_pdf_path,
-                    correo_enviado
+                    correo_enviado, snapshot_json
              FROM facturas WHERE clave_acceso = ?1",
         )?;
         let mut rows = stmt.query(params![clave_acceso])?;
@@ -756,37 +847,41 @@ impl SqliteStorage {
     }
 
     pub fn buscar_facturas(&self, filtro: &FiltroFacturas) -> Result<Vec<FacturaRegistro>, StorageError> {
+        let (rows, _) = self.buscar_facturas_paginado(filtro)?;
+        Ok(rows)
+    }
+
+    pub fn buscar_facturas_paginado(
+        &self,
+        filtro: &FiltroFacturas,
+    ) -> Result<(Vec<FacturaRegistro>, usize), StorageError> {
         let conn = self.conn()?;
-        let mut sql = String::from(
-            "SELECT id, clave_acceso, ambiente, establecimiento, punto_emision, secuencial, fecha_emision,
-                    cliente_id, cliente_identificacion, cliente_razon_social,
-                    total_sin_impuestos, total_descuento, total_iva, importe_total,
-                    estado, numero_autorizacion, fecha_autorizacion, mensajes_sri,
-                    xml_sin_firmar_path, xml_firmado_path, xml_autorizado_path, ride_pdf_path,
-                    correo_enviado
-             FROM facturas WHERE 1=1",
-        );
+        let mut where_sql = String::from(" WHERE 1=1");
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
 
+        if let Some(tipo) = filtro.tipo_comprobante {
+            where_sql.push_str(" AND tipo_comprobante = ?");
+            args.push(tipo.codigo().to_string().into());
+        }
         if let Some(estado) = filtro.estado {
-            sql.push_str(" AND estado = ?");
+            where_sql.push_str(" AND estado = ?");
             args.push(estado.as_str().to_string().into());
         }
         if let Some(amb) = filtro.ambiente {
-            sql.push_str(" AND ambiente = ?");
+            where_sql.push_str(" AND ambiente = ?");
             args.push(ambiente_to_db(amb).to_string().into());
         }
         if let Some(desde) = filtro.fecha_desde {
-            sql.push_str(" AND fecha_emision >= ?");
+            where_sql.push_str(" AND fecha_emision >= ?");
             args.push(desde.format("%Y-%m-%d").to_string().into());
         }
         if let Some(hasta) = filtro.fecha_hasta {
-            sql.push_str(" AND fecha_emision <= ?");
+            where_sql.push_str(" AND fecha_emision <= ?");
             args.push(hasta.format("%Y-%m-%d").to_string().into());
         }
         if let Some(texto) = filtro.texto.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let pat = format!("%{texto}%");
-            sql.push_str(
+            where_sql.push_str(
                 " AND (clave_acceso LIKE ? OR secuencial LIKE ? OR cliente_identificacion LIKE ? OR cliente_razon_social LIKE ?)",
             );
             args.push(pat.clone().into());
@@ -795,17 +890,31 @@ impl SqliteStorage {
             args.push(pat.into());
         }
 
-        let limite = filtro.limite.unwrap_or(200) as i64;
-        sql.push_str(" ORDER BY fecha_emision DESC, id DESC LIMIT ?");
-        args.push(limite.into());
+        let count_sql = format!("SELECT COUNT(*) FROM facturas{where_sql}");
+        let total: i64 = conn.query_row(&count_sql, params_from_iter(args.clone()), |r| r.get(0))?;
 
-        let mut stmt = conn.prepare(&sql)?;
+        let limite = filtro.limite.unwrap_or(200) as i64;
+        let offset = filtro.offset.unwrap_or(0) as i64;
+        let select_sql = format!(
+            "SELECT id, tipo_comprobante, clave_acceso, ambiente, establecimiento, punto_emision, secuencial, fecha_emision,
+                    cliente_id, cliente_identificacion, cliente_razon_social,
+                    total_sin_impuestos, total_descuento, total_iva, importe_total,
+                    estado, numero_autorizacion, fecha_autorizacion, mensajes_sri,
+                    xml_sin_firmar_path, xml_firmado_path, xml_autorizado_path, ride_pdf_path,
+                    correo_enviado, snapshot_json
+             FROM facturas{where_sql}
+             ORDER BY fecha_emision DESC, id DESC LIMIT ? OFFSET ?"
+        );
+        args.push(limite.into());
+        args.push(offset.into());
+
+        let mut stmt = conn.prepare(&select_sql)?;
         let mut rows = stmt.query(params_from_iter(args))?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(Self::map_factura_row(row)?);
         }
-        Ok(out)
+        Ok((out, total.max(0) as usize))
     }
 }
 
@@ -895,6 +1004,7 @@ mod tests {
 
         db.crear_factura(&FacturaRegistro {
             id: None,
+            tipo_comprobante: TipoComprobante::Factura,
             clave_acceso: clave.to_string(),
             ambiente: Ambiente::Pruebas,
             establecimiento: "001".to_string(),
@@ -917,6 +1027,7 @@ mod tests {
             xml_autorizado_path: None,
             ride_pdf_path: None,
             correo_enviado: false,
+            snapshot_json: None,
         })
         .unwrap();
 
@@ -1084,6 +1195,7 @@ mod tests {
 
         db.crear_factura(&FacturaRegistro {
             id: None,
+            tipo_comprobante: TipoComprobante::Factura,
             clave_acceso: clave.to_string(),
             ambiente: Ambiente::Produccion,
             establecimiento: "001".to_string(),
@@ -1106,6 +1218,7 @@ mod tests {
             xml_autorizado_path: None,
             ride_pdf_path: None,
             correo_enviado: false,
+            snapshot_json: Some("{\"tipo\":\"demo\"}".to_string()),
         })
         .unwrap();
 
@@ -1125,11 +1238,13 @@ mod tests {
         let filtradas = db
             .buscar_facturas(&FiltroFacturas {
                 texto: Some("CONSUMIDOR".to_string()),
+                tipo_comprobante: Some(TipoComprobante::Factura),
                 estado: Some(EstadoFactura::Borrador),
                 ambiente: Some(Ambiente::Produccion),
                 fecha_desde: Some(fecha),
                 fecha_hasta: Some(fecha),
                 limite: Some(10),
+                offset: Some(0),
             })
             .unwrap();
         assert_eq!(filtradas.len(), 1);
@@ -1161,10 +1276,39 @@ mod tests {
         let _ = sec_sys.obtener("facturador_test_key");
         let _ = sec_sys.eliminar("facturador_test_key");
 
-        // Reabrir misma DB para cubrir ruta cuando user_version ya es 2
+        // Reabrir misma DB para cubrir ruta cuando user_version ya es 3
         drop(db);
         let db2 = SqliteStorage::abrir(RutasApp::en_directorio(&dir).unwrap()).unwrap();
         assert!(db2.obtener_emisor().unwrap().is_some());
+
+        // Paginación y secuenciales por tipo de comprobante
+        db2.guardar_punto_emision_completo("002", "001", 5, 10, 20)
+            .unwrap();
+        assert_eq!(
+            db2.reservar_siguiente_secuencial_tipo("002", "001", TipoComprobante::Factura)
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            db2.reservar_siguiente_secuencial_tipo("002", "001", TipoComprobante::NotaCredito)
+                .unwrap(),
+            10
+        );
+        assert_eq!(
+            db2.reservar_siguiente_secuencial_tipo("002", "001", TipoComprobante::Retencion)
+                .unwrap(),
+            20
+        );
+
+        let (p1_cli, tot_cli) = db2.buscar_clientes_paginado("", 2, 0).unwrap();
+        assert_eq!(tot_cli, 4);
+        assert_eq!(p1_cli.len(), 2);
+        let (p2_cli, _) = db2.buscar_clientes_paginado("", 2, 2).unwrap();
+        assert_eq!(p2_cli.len(), 2);
+
+        let (p1_prod, tot_prod) = db2.buscar_productos_paginado("", 3, 0).unwrap();
+        assert_eq!(tot_prod, 5);
+        assert_eq!(p1_prod.len(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

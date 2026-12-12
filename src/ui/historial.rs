@@ -8,6 +8,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 use rust_decimal::Decimal;
 
+use crate::domain::TipoComprobante;
 use crate::storage::models::{EstadoFactura, FacturaRegistro};
 use crate::ui::theme::{
     badge_estado_style, card_style, input_rounded_style, pick_rounded_style, primary_btn_style,
@@ -60,10 +61,52 @@ impl fmt::Display for OpcionFiltroEstado {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpcionFiltroTipo {
+    Todos,
+    Factura,
+    NotaCredito,
+    Retencion,
+}
+
+impl OpcionFiltroTipo {
+    pub const TODAS: [Self; 4] = [
+        Self::Todos,
+        Self::Factura,
+        Self::NotaCredito,
+        Self::Retencion,
+    ];
+
+    pub fn to_tipo(self) -> Option<TipoComprobante> {
+        match self {
+            Self::Todos => None,
+            Self::Factura => Some(TipoComprobante::Factura),
+            Self::NotaCredito => Some(TipoComprobante::NotaCredito),
+            Self::Retencion => Some(TipoComprobante::Retencion),
+        }
+    }
+}
+
+impl fmt::Display for OpcionFiltroTipo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Todos => write!(f, "Todos los tipos"),
+            Self::Factura => write!(f, "Factura (01)"),
+            Self::NotaCredito => write!(f, "Nota de Crédito (04)"),
+            Self::Retencion => write!(f, "Retención (07)"),
+        }
+    }
+}
+
+pub const POR_PAGINA_HISTORIAL: usize = 25;
+
 #[derive(Debug, Clone)]
 pub enum HistorialMessage {
     FiltroTextoChanged(String),
+    FiltroTipoChanged(OpcionFiltroTipo),
     FiltroEstadoChanged(OpcionFiltroEstado),
+    PaginaAnterior,
+    PaginaSiguiente,
     Refrescar,
     AbrirRide(String),
     CopiarClave(String),
@@ -75,7 +118,10 @@ pub enum HistorialMessage {
 
 pub struct HistorialState {
     pub filtro_texto: String,
+    pub filtro_tipo: OpcionFiltroTipo,
     pub filtro_estado: OpcionFiltroEstado,
+    pub pagina: usize,
+    pub total_registros: usize,
     pub facturas: Vec<FacturaRegistro>,
     pub clave_ocupada: Option<String>,
 }
@@ -84,7 +130,10 @@ impl Default for HistorialState {
     fn default() -> Self {
         Self {
             filtro_texto: String::new(),
+            filtro_tipo: OpcionFiltroTipo::Todos,
             filtro_estado: OpcionFiltroEstado::Todos,
+            pagina: 0,
+            total_registros: 0,
             facturas: Vec::new(),
             clave_ocupada: None,
         }
@@ -146,12 +195,19 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
             .on_input(HistorialMessage::FiltroTextoChanged)
             .width(Length::Fill),
             pick_list(
+                OpcionFiltroTipo::TODAS,
+                Some(state.filtro_tipo),
+                HistorialMessage::FiltroTipoChanged,
+            )
+            .style(pick_rounded_style)
+            .width(Length::Fixed(185.0)),
+            pick_list(
                 OpcionFiltroEstado::TODAS,
                 Some(state.filtro_estado),
                 HistorialMessage::FiltroEstadoChanged,
             )
             .style(pick_rounded_style)
-            .width(Length::Fixed(215.0)),
+            .width(Length::Fixed(205.0)),
             button(text("Actualizar").size(13))
                 .padding([8, 14])
                 .style(secondary_btn_style)
@@ -257,6 +313,9 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
 
             let mut card_col = column![
                 row![
+                    container(text(fac.tipo_comprobante.etiqueta_corta()).size(10))
+                        .padding([2, 7])
+                        .style(badge_estado_style(fac.estado)),
                     text(numero).size(15),
                     text(fac.fecha_emision.format("%d/%m/%Y").to_string())
                         .size(13)
@@ -314,10 +373,42 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
         }
     }
 
+    let total_reg = state.total_registros.max(state.facturas.len());
+    let inicio = if state.facturas.is_empty() {
+        0
+    } else {
+        state.pagina * POR_PAGINA_HISTORIAL + 1
+    };
+    let fin = state.pagina * POR_PAGINA_HISTORIAL + state.facturas.len();
+    let mut prev_btn = button(text("Anterior").size(12))
+        .padding([5, 11])
+        .style(secondary_btn_style);
+    if state.pagina > 0 {
+        prev_btn = prev_btn.on_press(HistorialMessage::PaginaAnterior);
+    }
+    let mut next_btn = button(text("Siguiente").size(12))
+        .padding([5, 11])
+        .style(secondary_btn_style);
+    if fin < total_reg {
+        next_btn = next_btn.on_press(HistorialMessage::PaginaSiguiente);
+    }
+    let paginacion = row![
+        text(format!("Mostrando {inicio}-{fin} de {total_reg}"))
+            .size(12)
+            .style(text_muted_style),
+        space::horizontal(),
+        prev_btn,
+        text(format!("Página {}", state.pagina + 1)).size(12),
+        next_btn,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
     column![
         kpis,
         barra_filtros,
         scrollable(lista).height(Length::Fill),
+        paginacion,
     ]
     .spacing(12)
     .height(Length::Fill)
@@ -334,6 +425,7 @@ mod tests {
     fn factura_reg(clave: &str, estado: EstadoFactura, correo_enviado: bool) -> FacturaRegistro {
         FacturaRegistro {
             id: Some(1),
+            tipo_comprobante: TipoComprobante::Factura,
             clave_acceso: clave.to_string(),
             ambiente: Ambiente::Pruebas,
             establecimiento: "001".to_string(),
@@ -369,6 +461,7 @@ mod tests {
             xml_autorizado_path: None,
             ride_pdf_path: None,
             correo_enviado,
+            snapshot_json: None,
         }
     }
 

@@ -25,11 +25,13 @@ use crate::storage::SqliteStorage;
 use crate::storage::models::FiltroFacturas;
 use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD, SECRETO_SMTP_PASSWORD};
 use crate::ui::catalogos::{
-    CatalogosMessage, CatalogosState, update_catalogos_local, view_catalogos,
+    CatalogosMessage, CatalogosState, POR_PAGINA_CATALOGO, update_catalogos_local, view_catalogos,
 };
 use crate::ui::config::{ConfigMessage, ConfigState, update_config_local, view_config};
 use crate::ui::emitir::{EmitirMessage, EmitirState, update_emitir, view_emitir};
-use crate::ui::historial::{HistorialMessage, HistorialState, view_historial};
+use crate::ui::historial::{
+    HistorialMessage, HistorialState, POR_PAGINA_HISTORIAL, view_historial,
+};
 use crate::ui::theme::{
     app_theme, banner_ambiente_style, color_blanco, footer_style, sidebar_emisor_box_style,
     sidebar_nav_button_style, sidebar_style, sidebar_theme_btn_style, text_muted_style,
@@ -91,11 +93,18 @@ impl FacturadorApp {
         let db = &services.db;
         let secretos = &services.secretos;
 
-        let clientes = db.buscar_clientes("").unwrap_or_default();
-        let productos = db.buscar_productos("").unwrap_or_default();
-        let facturas = db
-            .buscar_facturas(&FiltroFacturas {
-                limite: Some(150),
+        let (clientes_combo, _) = db.buscar_clientes_paginado("", 500, 0).unwrap_or_default();
+        let (productos_combo, _) = db.buscar_productos_paginado("", 500, 0).unwrap_or_default();
+        let (clientes, total_clientes) = db
+            .buscar_clientes_paginado("", POR_PAGINA_CATALOGO, 0)
+            .unwrap_or_default();
+        let (productos, total_productos) = db
+            .buscar_productos_paginado("", POR_PAGINA_CATALOGO, 0)
+            .unwrap_or_default();
+        let (facturas, total_facturas) = db
+            .buscar_facturas_paginado(&FiltroFacturas {
+                limite: Some(POR_PAGINA_HISTORIAL),
+                offset: Some(0),
                 ..Default::default()
             })
             .unwrap_or_default();
@@ -106,13 +115,15 @@ impl FacturadorApp {
             ambiente_activo = emisor.ambiente;
             config.cargar_emisor(&emisor);
         }
-        if let Ok(puntos) = db.listar_puntos_emision()
-            && let Some(p) = puntos.first()
-        {
+        let puntos = db.listar_puntos_emision().unwrap_or_default();
+        if let Some(p) = puntos.first() {
             config.establecimiento = p.establecimiento.clone();
             config.punto_emision = p.punto_emision.clone();
             config.siguiente_secuencial = p.siguiente_secuencial.to_string();
+            config.siguiente_sec_nc = p.siguiente_secuencial_nc.to_string();
+            config.siguiente_sec_ret = p.siguiente_secuencial_ret.to_string();
         }
+        config.puntos_emision = puntos.clone();
         if let Ok(Some(smtp)) = db.obtener_smtp() {
             config.cargar_smtp(&smtp);
         }
@@ -128,7 +139,8 @@ impl FacturadorApp {
             config.smtp_password = pass;
         }
 
-        let mut emitir = EmitirState::nuevo(&clientes, &productos);
+        let mut emitir = EmitirState::nuevo(&clientes_combo, &productos_combo);
+        emitir.recargar_puntos(&puntos);
         emitir.establecimiento = config.establecimiento.clone();
         emitir.punto_emision = config.punto_emision.clone();
 
@@ -140,10 +152,13 @@ impl FacturadorApp {
 
         let mut catalogos = CatalogosState::default();
         catalogos.clientes = clientes;
+        catalogos.total_clientes = total_clientes;
         catalogos.productos = productos;
+        catalogos.total_productos = total_productos;
 
         let mut historial = HistorialState::default();
         historial.facturas = facturas;
+        historial.total_registros = total_facturas;
 
         let modo_oscuro = db
             .obtener_preferencia("tema_oscuro")
@@ -179,24 +194,57 @@ impl FacturadorApp {
     }
 
     fn recargar_catalogos(&mut self) {
-        let clientes = self.services.db.buscar_clientes("").unwrap_or_default();
-        let productos = self.services.db.buscar_productos("").unwrap_or_default();
-        self.emitir.recargar_combos(&clientes, &productos);
+        let (clientes_combo, _) = self
+            .services
+            .db
+            .buscar_clientes_paginado("", 500, 0)
+            .unwrap_or_default();
+        let (productos_combo, _) = self
+            .services
+            .db
+            .buscar_productos_paginado("", 500, 0)
+            .unwrap_or_default();
+        self.emitir.recargar_combos(&clientes_combo, &productos_combo);
+
+        let (clientes, total_clientes) = self
+            .services
+            .db
+            .buscar_clientes_paginado(
+                &self.catalogos.filtro_clientes,
+                POR_PAGINA_CATALOGO,
+                self.catalogos.pagina_clientes * POR_PAGINA_CATALOGO,
+            )
+            .unwrap_or_default();
+        let (productos, total_productos) = self
+            .services
+            .db
+            .buscar_productos_paginado(
+                &self.catalogos.filtro_productos,
+                POR_PAGINA_CATALOGO,
+                self.catalogos.pagina_productos * POR_PAGINA_CATALOGO,
+            )
+            .unwrap_or_default();
         self.catalogos.clientes = clientes;
+        self.catalogos.total_clientes = total_clientes;
         self.catalogos.productos = productos;
+        self.catalogos.total_productos = total_productos;
     }
 
     fn recargar_historial(&mut self) {
-        self.historial.facturas = self
+        let (facturas, total) = self
             .services
             .db
-            .buscar_facturas(&FiltroFacturas {
+            .buscar_facturas_paginado(&FiltroFacturas {
                 texto: Some(self.historial.filtro_texto.clone()),
+                tipo_comprobante: self.historial.filtro_tipo.to_tipo(),
                 estado: self.historial.filtro_estado.to_estado(),
-                limite: Some(150),
+                limite: Some(POR_PAGINA_HISTORIAL),
+                offset: Some(self.historial.pagina * POR_PAGINA_HISTORIAL),
                 ..Default::default()
             })
             .unwrap_or_default();
+        self.historial.facturas = facturas;
+        self.historial.total_registros = total;
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -413,7 +461,7 @@ impl FacturadorApp {
 
     fn handle_emitir(&mut self, msg: EmitirMessage) -> Task<Message> {
         match msg {
-            EmitirMessage::EmitirFactura => match self.emitir.construir_solicitud() {
+            EmitirMessage::EmitirFactura => match self.emitir.construir_solicitud_comprobante() {
                 Ok(solicitud) => {
                     self.emitir.emitiendo = true;
                     self.emitir.error_validacion = None;
@@ -422,7 +470,7 @@ impl FacturadorApp {
                     Task::perform(
                         async move {
                             services
-                                .emitir_factura(solicitud)
+                                .emitir_comprobante(solicitud)
                                 .await
                                 .map_err(|e| e.to_string())
                         },
@@ -455,11 +503,29 @@ impl FacturadorApp {
         match msg {
             HistorialMessage::FiltroTextoChanged(v) => {
                 self.historial.filtro_texto = v;
+                self.historial.pagina = 0;
+                self.recargar_historial();
+                Task::none()
+            }
+            HistorialMessage::FiltroTipoChanged(tipo) => {
+                self.historial.filtro_tipo = tipo;
+                self.historial.pagina = 0;
                 self.recargar_historial();
                 Task::none()
             }
             HistorialMessage::FiltroEstadoChanged(est) => {
                 self.historial.filtro_estado = est;
+                self.historial.pagina = 0;
+                self.recargar_historial();
+                Task::none()
+            }
+            HistorialMessage::PaginaAnterior => {
+                self.historial.pagina = self.historial.pagina.saturating_sub(1);
+                self.recargar_historial();
+                Task::none()
+            }
+            HistorialMessage::PaginaSiguiente => {
+                self.historial.pagina += 1;
                 self.recargar_historial();
                 Task::none()
             }
@@ -675,6 +741,32 @@ impl FacturadorApp {
                     Message::ProductosCsvImportado,
                 );
             }
+            CatalogosMessage::BuscarClientesChanged(v) => {
+                self.catalogos.filtro_clientes = v;
+                self.catalogos.pagina_clientes = 0;
+                self.recargar_catalogos();
+            }
+            CatalogosMessage::PaginaClientesAnterior => {
+                self.catalogos.pagina_clientes = self.catalogos.pagina_clientes.saturating_sub(1);
+                self.recargar_catalogos();
+            }
+            CatalogosMessage::PaginaClientesSiguiente => {
+                self.catalogos.pagina_clientes += 1;
+                self.recargar_catalogos();
+            }
+            CatalogosMessage::BuscarProductosChanged(v) => {
+                self.catalogos.filtro_productos = v;
+                self.catalogos.pagina_productos = 0;
+                self.recargar_catalogos();
+            }
+            CatalogosMessage::PaginaProductosAnterior => {
+                self.catalogos.pagina_productos = self.catalogos.pagina_productos.saturating_sub(1);
+                self.recargar_catalogos();
+            }
+            CatalogosMessage::PaginaProductosSiguiente => {
+                self.catalogos.pagina_productos += 1;
+                self.recargar_catalogos();
+            }
             otro => update_catalogos_local(&mut self.catalogos, otro),
         }
         Task::none()
@@ -735,6 +827,18 @@ impl FacturadorApp {
                         .trim()
                         .parse::<u32>()
                         .unwrap_or(1);
+                    let seq_nc = self
+                        .config
+                        .siguiente_sec_nc
+                        .trim()
+                        .parse::<u32>()
+                        .unwrap_or(1);
+                    let seq_ret = self
+                        .config
+                        .siguiente_sec_ret
+                        .trim()
+                        .parse::<u32>()
+                        .unwrap_or(1);
                     if estab.len() != 3 || pto.len() != 3 {
                         self.config.mensaje_error = Some(
                             "Establecimiento y punto de emisión deben tener 3 dígitos.".to_string(),
@@ -743,13 +847,21 @@ impl FacturadorApp {
                     }
                     if let Err(e) = self.services.db.guardar_emisor(&emisor) {
                         self.config.mensaje_error = Some(e.to_string());
-                    } else if let Err(e) = self.services.db.guardar_punto_emision(&estab, &pto, seq)
-                    {
+                    } else if let Err(e) = self.services.db.guardar_punto_emision_completo(
+                        &estab,
+                        &pto,
+                        seq,
+                        seq_nc,
+                        seq_ret,
+                    ) {
                         self.config.mensaje_error = Some(e.to_string());
                     } else {
                         self.ambiente_activo = emisor.ambiente;
                         self.emitir.establecimiento = estab;
                         self.emitir.punto_emision = pto;
+                        let puntos = self.services.db.listar_puntos_emision().unwrap_or_default();
+                        self.config.puntos_emision = puntos.clone();
+                        self.emitir.recargar_puntos(&puntos);
                         self.config.mensaje_ok =
                             Some("Configuración del emisor guardada.".to_string());
                         self.estado_global = "Datos del emisor actualizados.".to_string();
@@ -831,13 +943,16 @@ impl FacturadorApp {
                     nav_btn("Emitir Factura", None, Vista::Emitir, self.vista_actual),
                     nav_btn(
                         "Historial",
-                        Some(self.historial.facturas.len()),
+                        Some(self.historial.total_registros.max(self.historial.facturas.len())),
                         Vista::Historial,
                         self.vista_actual
                     ),
                     nav_btn(
                         "Catálogos",
-                        Some(self.catalogos.clientes.len() + self.catalogos.productos.len()),
+                        Some(
+                            self.catalogos.total_clientes.max(self.catalogos.clientes.len())
+                                + self.catalogos.total_productos.max(self.catalogos.productos.len()),
+                        ),
                         Vista::Catalogos,
                         self.vista_actual
                     ),
@@ -991,7 +1106,7 @@ fn nav_btn<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{DetalleFactura, TarifaIva, TipoIdentificacion};
+    use crate::domain::{DetalleFactura, TarifaIva, TipoComprobante, TipoIdentificacion};
     use crate::sri::clave_acceso::{DatosClaveAcceso, generar_clave_acceso};
     use crate::sri::xml::generar_xml_factura;
     use crate::storage::files::RutasApp;
@@ -1143,6 +1258,7 @@ mod tests {
             .unwrap();
         db.crear_factura(&FacturaRegistro {
             id: None,
+            tipo_comprobante: TipoComprobante::Factura,
             clave_acceso: clave.clone(),
             ambiente: Ambiente::Produccion,
             establecimiento: "001".to_string(),
@@ -1165,6 +1281,7 @@ mod tests {
             xml_autorizado_path: None,
             ride_pdf_path: None,
             correo_enviado: false,
+            snapshot_json: None,
         })
         .unwrap();
 
@@ -1311,9 +1428,14 @@ mod tests {
         let _ = app.update(Message::Historial(HistorialMessage::FiltroTextoChanged(
             "CONSUMIDOR".to_string(),
         )));
+        let _ = app.update(Message::Historial(HistorialMessage::FiltroTipoChanged(
+            crate::ui::historial::OpcionFiltroTipo::Factura,
+        )));
         let _ = app.update(Message::Historial(HistorialMessage::FiltroEstadoChanged(
             crate::ui::historial::OpcionFiltroEstado::Todos,
         )));
+        let _ = app.update(Message::Historial(HistorialMessage::PaginaSiguiente));
+        let _ = app.update(Message::Historial(HistorialMessage::PaginaAnterior));
         let _ = app.update(Message::Historial(HistorialMessage::Refrescar));
         let _ = app.update(Message::Historial(HistorialMessage::AbrirRide(
             "no-existe".to_string(),
@@ -1365,6 +1487,16 @@ mod tests {
         let _ = app.update(Message::Catalogos(CatalogosMessage::ImportarClientesCsv));
         let _ = app.update(Message::Catalogos(CatalogosMessage::ExportarProductosCsv));
         let _ = app.update(Message::Catalogos(CatalogosMessage::ImportarProductosCsv));
+        let _ = app.update(Message::Catalogos(CatalogosMessage::BuscarClientesChanged(
+            "CLI".to_string(),
+        )));
+        let _ = app.update(Message::Catalogos(CatalogosMessage::PaginaClientesSiguiente));
+        let _ = app.update(Message::Catalogos(CatalogosMessage::PaginaClientesAnterior));
+        let _ = app.update(Message::Catalogos(CatalogosMessage::BuscarProductosChanged(
+            "Prod".to_string(),
+        )));
+        let _ = app.update(Message::Catalogos(CatalogosMessage::PaginaProductosSiguiente));
+        let _ = app.update(Message::Catalogos(CatalogosMessage::PaginaProductosAnterior));
         let _ = app.update(Message::Catalogos(CatalogosMessage::LimpiarFormCliente));
 
         // Config mensajes

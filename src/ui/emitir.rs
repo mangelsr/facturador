@@ -1,8 +1,9 @@
 //! Vista principal de emisión rápida de facturas.
 
+use std::fmt;
 use std::str::FromStr;
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use iced::widget::{
     button, checkbox, column, combo_box, container, pick_list, row, rule, scrollable, space, text,
     text_input,
@@ -10,13 +11,17 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 use rust_decimal::Decimal;
 
-use crate::app_service::{ResultadoFlujoEmision, SolicitudEmision};
+use crate::app_service::{
+    ResultadoFlujoEmision, SolicitudComprobante, SolicitudEmision, SolicitudNotaCredito,
+    SolicitudRetencion,
+};
 use crate::domain::identificacion::validar_identificacion;
 use crate::domain::{
-    DetalleFactura, TarifaIva, TipoIdentificacion, calcular_base_linea, calcular_totales_preview,
+    CampoAdicional, DetalleFactura, FormaPago, ImpuestoRetencion, TarifaIva, TipoComprobante,
+    TipoIdentificacion, calcular_base_linea, calcular_totales_preview, redondear_2,
 };
 use crate::sri::firma::AlgoritmoFirma;
-use crate::storage::models::{Cliente, EstadoFactura, FacturaRegistro, Producto};
+use crate::storage::models::{Cliente, EstadoFactura, FacturaRegistro, Producto, PuntoEmision};
 use crate::ui::theme::{
     OpcionAlgoritmo, OpcionClienteCombo, OpcionFormaPago, OpcionProductoCombo, OpcionTarifaIva,
     OpcionTipoId, alert_error_style, alert_success_style, badge_estado_style, card_style,
@@ -24,6 +29,87 @@ use crate::ui::theme::{
     secondary_btn_style, step_badge_style, table_header_style, text_danger_style,
     text_muted_style, text_primary_style, text_success_style, totals_hero_style,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpcionTipoComprobante(pub TipoComprobante);
+
+impl OpcionTipoComprobante {
+    pub const TODAS: [Self; 3] = [
+        Self(TipoComprobante::Factura),
+        Self(TipoComprobante::NotaCredito),
+        Self(TipoComprobante::Retencion),
+    ];
+}
+
+impl fmt::Display for OpcionTipoComprobante {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            TipoComprobante::Factura => write!(f, "Factura (01)"),
+            TipoComprobante::NotaCredito => write!(f, "Nota de Crédito (04)"),
+            TipoComprobante::Retencion => write!(f, "Comprobante de Retención (07)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcionPuntoEmision {
+    pub establecimiento: String,
+    pub punto_emision: String,
+}
+
+impl fmt::Display for OpcionPuntoEmision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.establecimiento, self.punto_emision)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FormaPagoBorrador {
+    pub forma_pago: OpcionFormaPago,
+    pub monto: String,
+    pub plazo_dias: String,
+    pub unidad_tiempo: String,
+}
+
+impl Default for FormaPagoBorrador {
+    fn default() -> Self {
+        Self {
+            forma_pago: OpcionFormaPago::TODAS[0].clone(),
+            monto: String::new(),
+            plazo_dias: "0".to_string(),
+            unidad_tiempo: "dias".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CampoAdicionalBorrador {
+    pub nombre: String,
+    pub valor: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RetencionLineaBorrador {
+    pub codigo: String,
+    pub codigo_retencion: String,
+    pub base_imponible: String,
+    pub porcentaje_retener: String,
+    pub num_doc_sustento: String,
+    pub fecha_doc_sustento: String,
+}
+
+impl Default for RetencionLineaBorrador {
+    fn default() -> Self {
+        Self {
+            codigo: "1".to_string(),
+            codigo_retencion: "303".to_string(),
+            base_imponible: "100.00".to_string(),
+            porcentaje_retener: "10".to_string(),
+            num_doc_sustento: "001001000000001".to_string(),
+            fecha_doc_sustento: Local::now().date_naive().format("%Y-%m-%d").to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LineaBorrador {
@@ -50,6 +136,8 @@ impl Default for LineaBorrador {
 
 #[derive(Debug, Clone)]
 pub enum EmitirMessage {
+    TipoComprobanteChanged(OpcionTipoComprobante),
+    SeleccionarPuntoEmision(OpcionPuntoEmision),
     SeleccionarClienteCombo(OpcionClienteCombo),
     UsarConsumidorFinal,
     TipoIdChanged(OpcionTipoId),
@@ -62,6 +150,28 @@ pub enum EmitirMessage {
     PuntoEmisionChanged(String),
     FormaPagoChanged(OpcionFormaPago),
     PlazoDiasChanged(String),
+    PropinaChanged(String),
+    AgregarFormaPago,
+    EliminarFormaPago(usize),
+    FormaPagoItemChanged(usize, OpcionFormaPago),
+    FormaPagoMontoChanged(usize, String),
+    FormaPagoPlazoChanged(usize, String),
+    AgregarInfoAdicional,
+    EliminarInfoAdicional(usize),
+    InfoNombreChanged(usize, String),
+    InfoValorChanged(usize, String),
+    NcNumDocChanged(String),
+    NcFechaDocChanged(String),
+    NcMotivoChanged(String),
+    RetPeriodoChanged(String),
+    AgregarLineaRetencion,
+    EliminarLineaRetencion(usize),
+    RetCodigoChanged(usize, String),
+    RetCodigoRetChanged(usize, String),
+    RetBaseChanged(usize, String),
+    RetPorcentajeChanged(usize, String),
+    RetNumDocChanged(usize, String),
+    RetFechaDocChanged(usize, String),
     AlgoritmoChanged(OpcionAlgoritmo),
     EnviarCorreoToggled(bool),
     SeleccionarProductoCombo(OpcionProductoCombo),
@@ -80,6 +190,8 @@ pub enum EmitirMessage {
 }
 
 pub struct EmitirState {
+    pub tipo_comprobante: TipoComprobante,
+    pub puntos_emision: Vec<OpcionPuntoEmision>,
     pub clientes_combo: combo_box::State<OpcionClienteCombo>,
     pub cliente_seleccionado: Option<OpcionClienteCombo>,
     pub productos_combo: combo_box::State<OpcionProductoCombo>,
@@ -95,6 +207,14 @@ pub struct EmitirState {
     pub punto_emision: String,
     pub forma_pago: OpcionFormaPago,
     pub plazo_dias: String,
+    pub propina: String,
+    pub formas_pago: Vec<FormaPagoBorrador>,
+    pub info_adicional: Vec<CampoAdicionalBorrador>,
+    pub nc_num_doc_modificado: String,
+    pub nc_fecha_doc_sustento: String,
+    pub nc_motivo: String,
+    pub ret_periodo_fiscal: String,
+    pub ret_lineas: Vec<RetencionLineaBorrador>,
     pub algoritmo_firma: AlgoritmoFirma,
     pub enviar_correo: bool,
     pub lineas: Vec<LineaBorrador>,
@@ -105,7 +225,13 @@ pub struct EmitirState {
 
 impl EmitirState {
     pub fn nuevo(clientes: &[Cliente], productos: &[Producto]) -> Self {
+        let hoy = Local::now().date_naive();
         Self {
+            tipo_comprobante: TipoComprobante::Factura,
+            puntos_emision: vec![OpcionPuntoEmision {
+                establecimiento: "001".to_string(),
+                punto_emision: "001".to_string(),
+            }],
             clientes_combo: combo_box::State::new(
                 clientes.iter().cloned().map(OpcionClienteCombo).collect(),
             ),
@@ -125,12 +251,34 @@ impl EmitirState {
             punto_emision: "001".to_string(),
             forma_pago: OpcionFormaPago::TODAS[0].clone(),
             plazo_dias: "0".to_string(),
+            propina: "0.00".to_string(),
+            formas_pago: vec![FormaPagoBorrador::default()],
+            info_adicional: Vec::new(),
+            nc_num_doc_modificado: "001-001-000000001".to_string(),
+            nc_fecha_doc_sustento: hoy.format("%Y-%m-%d").to_string(),
+            nc_motivo: "Anulación / devolución".to_string(),
+            ret_periodo_fiscal: hoy.format("%m/%Y").to_string(),
+            ret_lineas: vec![RetencionLineaBorrador::default()],
             algoritmo_firma: AlgoritmoFirma::Sha1,
             enviar_correo: true,
             lineas: vec![LineaBorrador::default()],
             emitiendo: false,
             error_validacion: None,
             ultimo_resultado: None,
+        }
+    }
+
+    pub fn recargar_puntos(&mut self, puntos: &[PuntoEmision]) {
+        let activos: Vec<OpcionPuntoEmision> = puntos
+            .iter()
+            .filter(|p| p.activo)
+            .map(|p| OpcionPuntoEmision {
+                establecimiento: p.establecimiento.clone(),
+                punto_emision: p.punto_emision.clone(),
+            })
+            .collect();
+        if !activos.is_empty() {
+            self.puntos_emision = activos;
         }
     }
 
@@ -192,22 +340,15 @@ impl EmitirState {
         self.direccion.clear();
         self.correo.clear();
         self.lineas = vec![LineaBorrador::default()];
+        self.propina = "0.00".to_string();
+        self.formas_pago = vec![FormaPagoBorrador::default()];
+        self.info_adicional.clear();
+        self.ret_lineas = vec![RetencionLineaBorrador::default()];
         self.error_validacion = None;
         self.ultimo_resultado = None;
     }
 
-    pub fn construir_solicitud(&self) -> Result<SolicitudEmision, String> {
-        validar_identificacion(self.tipo_id, &self.identificacion)
-            .map_err(|e| format!("Identificación del comprador: {e}"))?;
-        if self.razon_social.trim().is_empty() {
-            return Err("Ingresa la razón social o nombre del comprador.".to_string());
-        }
-        if self.establecimiento.trim().len() != 3 || self.punto_emision.trim().len() != 3 {
-            return Err(
-                "Establecimiento y punto de emisión deben tener 3 dígitos (ej. 001).".to_string(),
-            );
-        }
-
+    fn construir_detalles(&self) -> Result<Vec<DetalleFactura>, String> {
         let mut detalles = Vec::with_capacity(self.lineas.len());
         for (idx, l) in self.lineas.iter().enumerate() {
             if l.descripcion.trim().is_empty() {
@@ -248,9 +389,68 @@ impl EmitirState {
         }
 
         if detalles.is_empty() {
-            return Err("Agrega al menos un detalle a la factura.".to_string());
+            return Err("Agrega al menos un detalle al comprobante.".to_string());
+        }
+        Ok(detalles)
+    }
+
+    fn construir_info_adicional(&self) -> Vec<CampoAdicional> {
+        self.info_adicional
+            .iter()
+            .filter(|c| !c.nombre.trim().is_empty() && !c.valor.trim().is_empty())
+            .map(|c| CampoAdicional {
+                nombre: c.nombre.trim().to_string(),
+                valor: c.valor.trim().to_string(),
+            })
+            .collect()
+    }
+
+    pub fn construir_solicitud(&self) -> Result<SolicitudEmision, String> {
+        validar_identificacion(self.tipo_id, &self.identificacion)
+            .map_err(|e| format!("Identificación del comprador: {e}"))?;
+        if self.razon_social.trim().is_empty() {
+            return Err("Ingresa la razón social o nombre del comprador.".to_string());
+        }
+        if self.establecimiento.trim().len() != 3 || self.punto_emision.trim().len() != 3 {
+            return Err(
+                "Establecimiento y punto de emisión deben tener 3 dígitos (ej. 001).".to_string(),
+            );
         }
 
+        let detalles = self.construir_detalles()?;
+        let propina = if self.propina.trim().is_empty() {
+            Decimal::ZERO
+        } else {
+            Decimal::from_str(self.propina.trim())
+                .map_err(|_| "La propina debe ser un número válido.".to_string())?
+        };
+        if propina < Decimal::ZERO {
+            return Err("La propina no puede ser negativa.".to_string());
+        }
+
+        let mut formas_pago = Vec::with_capacity(self.formas_pago.len());
+        for (idx, fp) in self.formas_pago.iter().enumerate() {
+            let total = if fp.monto.trim().is_empty() {
+                None
+            } else {
+                let m = Decimal::from_str(fp.monto.trim())
+                    .map_err(|_| format!("Forma de pago #{}: monto inválido.", idx + 1))?;
+                if m <= Decimal::ZERO {
+                    return Err(format!(
+                        "Forma de pago #{}: el monto debe ser mayor a 0.",
+                        idx + 1
+                    ));
+                }
+                Some(m)
+            };
+            let plazo = fp.plazo_dias.trim().parse::<u32>().unwrap_or(0);
+            formas_pago.push(FormaPago {
+                codigo: fp.forma_pago.codigo.to_string(),
+                total,
+                plazo,
+                unidad_tiempo: fp.unidad_tiempo.clone(),
+            });
+        }
         let plazo_dias = self.plazo_dias.trim().parse::<u32>().unwrap_or(0);
 
         Ok(SolicitudEmision {
@@ -266,14 +466,130 @@ impl EmitirState {
             guardar_cliente: self.guardar_cliente,
             forma_pago_codigo: self.forma_pago.codigo.to_string(),
             plazo_dias,
+            propina,
+            formas_pago,
             detalles,
-            info_adicional: vec![],
+            info_adicional: self.construir_info_adicional(),
             algoritmo_firma: self.algoritmo_firma,
             enviar_por_correo: self.enviar_correo,
         })
     }
 
+    pub fn construir_solicitud_comprobante(&self) -> Result<SolicitudComprobante, String> {
+        match self.tipo_comprobante {
+            TipoComprobante::Factura => {
+                Ok(SolicitudComprobante::Factura(self.construir_solicitud()?))
+            }
+            TipoComprobante::NotaCredito => {
+                validar_identificacion(self.tipo_id, &self.identificacion)
+                    .map_err(|e| format!("Identificación del comprador: {e}"))?;
+                if self.razon_social.trim().is_empty() {
+                    return Err("Ingresa la razón social del comprador.".to_string());
+                }
+                if self.establecimiento.trim().len() != 3 || self.punto_emision.trim().len() != 3 {
+                    return Err("Establecimiento y punto de emisión deben tener 3 dígitos.".to_string());
+                }
+                let fecha_doc = NaiveDate::parse_from_str(
+                    self.nc_fecha_doc_sustento.trim(),
+                    "%Y-%m-%d",
+                )
+                .map_err(|_| "Fecha de factura modificada inválida (usa YYYY-MM-DD).".to_string())?;
+                let detalles = self.construir_detalles()?;
+                Ok(SolicitudComprobante::NotaCredito(SolicitudNotaCredito {
+                    establecimiento: self.establecimiento.trim().to_string(),
+                    punto_emision: self.punto_emision.trim().to_string(),
+                    fecha_emision: Local::now().date_naive(),
+                    tipo_identificacion_comprador: self.tipo_id,
+                    razon_social_comprador: self.razon_social.trim().to_string(),
+                    identificacion_comprador: self.identificacion.trim().to_string(),
+                    correo_comprador: opt_non_empty(&self.correo),
+                    cod_doc_modificado: "01".to_string(),
+                    num_doc_modificado: self.nc_num_doc_modificado.trim().to_string(),
+                    fecha_emision_doc_sustento: fecha_doc,
+                    motivo: self.nc_motivo.trim().to_string(),
+                    detalles,
+                    info_adicional: self.construir_info_adicional(),
+                    algoritmo_firma: self.algoritmo_firma,
+                    enviar_por_correo: self.enviar_correo,
+                }))
+            }
+            TipoComprobante::Retencion => {
+                validar_identificacion(self.tipo_id, &self.identificacion)
+                    .map_err(|e| format!("Identificación del sujeto retenido: {e}"))?;
+                if self.razon_social.trim().is_empty() {
+                    return Err("Ingresa la razón social del sujeto retenido.".to_string());
+                }
+                if self.establecimiento.trim().len() != 3 || self.punto_emision.trim().len() != 3 {
+                    return Err("Establecimiento y punto de emisión deben tener 3 dígitos.".to_string());
+                }
+                let mut impuestos = Vec::with_capacity(self.ret_lineas.len());
+                for (idx, l) in self.ret_lineas.iter().enumerate() {
+                    let base = Decimal::from_str(l.base_imponible.trim())
+                        .map_err(|_| format!("Retención #{}: base imponible inválida.", idx + 1))?;
+                    let pct = Decimal::from_str(l.porcentaje_retener.trim())
+                        .map_err(|_| format!("Retención #{}: porcentaje inválido.", idx + 1))?;
+                    let fecha_doc = NaiveDate::parse_from_str(l.fecha_doc_sustento.trim(), "%Y-%m-%d")
+                        .map_err(|_| {
+                            format!(
+                                "Retención #{}: fecha doc. sustento inválida (YYYY-MM-DD).",
+                                idx + 1
+                            )
+                        })?;
+                    impuestos.push(ImpuestoRetencion {
+                        codigo: l.codigo.trim().to_string(),
+                        codigo_retencion: l.codigo_retencion.trim().to_string(),
+                        base_imponible: base,
+                        porcentaje_retener: pct,
+                        cod_doc_sustento: "01".to_string(),
+                        num_doc_sustento: l.num_doc_sustento.trim().to_string(),
+                        fecha_emision_doc_sustento: fecha_doc,
+                    });
+                }
+                if impuestos.is_empty() {
+                    return Err("Agrega al menos un impuesto retenido.".to_string());
+                }
+                Ok(SolicitudComprobante::Retencion(SolicitudRetencion {
+                    establecimiento: self.establecimiento.trim().to_string(),
+                    punto_emision: self.punto_emision.trim().to_string(),
+                    fecha_emision: Local::now().date_naive(),
+                    tipo_identificacion_sujeto: self.tipo_id,
+                    razon_social_sujeto: self.razon_social.trim().to_string(),
+                    identificacion_sujeto: self.identificacion.trim().to_string(),
+                    correo_sujeto: opt_non_empty(&self.correo),
+                    periodo_fiscal: self.ret_periodo_fiscal.trim().to_string(),
+                    impuestos,
+                    info_adicional: self.construir_info_adicional(),
+                    algoritmo_firma: self.algoritmo_firma,
+                    enviar_por_correo: self.enviar_correo,
+                }))
+            }
+        }
+    }
+
     fn calcular_resumen_en_vivo(&self) -> (Decimal, Decimal, Decimal, Decimal) {
+        if self.tipo_comprobante == TipoComprobante::Retencion {
+            let mut base_tot = Decimal::ZERO;
+            let mut ret_tot = Decimal::ZERO;
+            for l in &self.ret_lineas {
+                let base = Decimal::from_str(l.base_imponible.trim())
+                    .unwrap_or(Decimal::ZERO)
+                    .max(Decimal::ZERO);
+                let pct = Decimal::from_str(l.porcentaje_retener.trim())
+                    .unwrap_or(Decimal::ZERO)
+                    .max(Decimal::ZERO);
+                base_tot = redondear_2(base_tot + base);
+                ret_tot = redondear_2(ret_tot + redondear_2(base * pct / Decimal::from(100)));
+            }
+            return (base_tot, Decimal::ZERO, Decimal::ZERO, ret_tot);
+        }
+
+        let propina = if self.tipo_comprobante == TipoComprobante::Factura {
+            Decimal::from_str(self.propina.trim())
+                .unwrap_or(Decimal::ZERO)
+                .max(Decimal::ZERO)
+        } else {
+            Decimal::ZERO
+        };
         let parsed: Vec<(Decimal, Decimal, Decimal, TarifaIva)> = self
             .lineas
             .iter()
@@ -284,7 +600,7 @@ impl EmitirState {
                 (cant, precio, desc, l.tarifa_iva)
             })
             .collect();
-        let tot = calcular_totales_preview(&parsed, Decimal::ZERO);
+        let tot = calcular_totales_preview(&parsed, propina);
         (
             tot.total_sin_impuestos,
             tot.total_descuento,
@@ -306,6 +622,11 @@ fn opt_non_empty(s: &str) -> Option<String> {
 pub fn update_emitir(state: &mut EmitirState, msg: EmitirMessage) {
     state.error_validacion = None;
     match msg {
+        EmitirMessage::TipoComprobanteChanged(t) => state.tipo_comprobante = t.0,
+        EmitirMessage::SeleccionarPuntoEmision(p) => {
+            state.establecimiento = p.establecimiento;
+            state.punto_emision = p.punto_emision;
+        }
         EmitirMessage::SeleccionarClienteCombo(sel) => {
             state.cliente_id = sel.0.id;
             state.tipo_id = sel.0.tipo_identificacion;
@@ -341,8 +662,107 @@ pub fn update_emitir(state: &mut EmitirState, msg: EmitirMessage) {
         EmitirMessage::GuardarClienteToggled(b) => state.guardar_cliente = b,
         EmitirMessage::EstablecimientoChanged(v) => state.establecimiento = v,
         EmitirMessage::PuntoEmisionChanged(v) => state.punto_emision = v,
-        EmitirMessage::FormaPagoChanged(fp) => state.forma_pago = fp,
-        EmitirMessage::PlazoDiasChanged(v) => state.plazo_dias = v,
+        EmitirMessage::FormaPagoChanged(fp) => {
+            state.forma_pago = fp.clone();
+            if let Some(first) = state.formas_pago.first_mut() {
+                first.forma_pago = fp;
+            }
+        }
+        EmitirMessage::PlazoDiasChanged(v) => {
+            state.plazo_dias = v.clone();
+            if let Some(first) = state.formas_pago.first_mut() {
+                first.plazo_dias = v;
+            }
+        }
+        EmitirMessage::PropinaChanged(v) => state.propina = v,
+        EmitirMessage::AgregarFormaPago => state.formas_pago.push(FormaPagoBorrador::default()),
+        EmitirMessage::EliminarFormaPago(idx) => {
+            if state.formas_pago.len() > 1 && idx < state.formas_pago.len() {
+                state.formas_pago.remove(idx);
+            }
+        }
+        EmitirMessage::FormaPagoItemChanged(idx, fp) => {
+            if let Some(item) = state.formas_pago.get_mut(idx) {
+                item.forma_pago = fp.clone();
+            }
+            if idx == 0 {
+                state.forma_pago = fp;
+            }
+        }
+        EmitirMessage::FormaPagoMontoChanged(idx, v) => {
+            if let Some(item) = state.formas_pago.get_mut(idx) {
+                item.monto = v;
+            }
+        }
+        EmitirMessage::FormaPagoPlazoChanged(idx, v) => {
+            if let Some(item) = state.formas_pago.get_mut(idx) {
+                item.plazo_dias = v.clone();
+            }
+            if idx == 0 {
+                state.plazo_dias = v;
+            }
+        }
+        EmitirMessage::AgregarInfoAdicional => state.info_adicional.push(CampoAdicionalBorrador {
+            nombre: String::new(),
+            valor: String::new(),
+        }),
+        EmitirMessage::EliminarInfoAdicional(idx) => {
+            if idx < state.info_adicional.len() {
+                state.info_adicional.remove(idx);
+            }
+        }
+        EmitirMessage::InfoNombreChanged(idx, v) => {
+            if let Some(c) = state.info_adicional.get_mut(idx) {
+                c.nombre = v;
+            }
+        }
+        EmitirMessage::InfoValorChanged(idx, v) => {
+            if let Some(c) = state.info_adicional.get_mut(idx) {
+                c.valor = v;
+            }
+        }
+        EmitirMessage::NcNumDocChanged(v) => state.nc_num_doc_modificado = v,
+        EmitirMessage::NcFechaDocChanged(v) => state.nc_fecha_doc_sustento = v,
+        EmitirMessage::NcMotivoChanged(v) => state.nc_motivo = v,
+        EmitirMessage::RetPeriodoChanged(v) => state.ret_periodo_fiscal = v,
+        EmitirMessage::AgregarLineaRetencion => {
+            state.ret_lineas.push(RetencionLineaBorrador::default());
+        }
+        EmitirMessage::EliminarLineaRetencion(idx) => {
+            if state.ret_lineas.len() > 1 && idx < state.ret_lineas.len() {
+                state.ret_lineas.remove(idx);
+            }
+        }
+        EmitirMessage::RetCodigoChanged(idx, v) => {
+            if let Some(l) = state.ret_lineas.get_mut(idx) {
+                l.codigo = v;
+            }
+        }
+        EmitirMessage::RetCodigoRetChanged(idx, v) => {
+            if let Some(l) = state.ret_lineas.get_mut(idx) {
+                l.codigo_retencion = v;
+            }
+        }
+        EmitirMessage::RetBaseChanged(idx, v) => {
+            if let Some(l) = state.ret_lineas.get_mut(idx) {
+                l.base_imponible = v;
+            }
+        }
+        EmitirMessage::RetPorcentajeChanged(idx, v) => {
+            if let Some(l) = state.ret_lineas.get_mut(idx) {
+                l.porcentaje_retener = v;
+            }
+        }
+        EmitirMessage::RetNumDocChanged(idx, v) => {
+            if let Some(l) = state.ret_lineas.get_mut(idx) {
+                l.num_doc_sustento = v;
+            }
+        }
+        EmitirMessage::RetFechaDocChanged(idx, v) => {
+            if let Some(l) = state.ret_lineas.get_mut(idx) {
+                l.fecha_doc_sustento = v;
+            }
+        }
         EmitirMessage::AlgoritmoChanged(a) => state.algoritmo_firma = a.0,
         EmitirMessage::EnviarCorreoToggled(b) => state.enviar_correo = b,
         EmitirMessage::SeleccionarProductoCombo(sel) => {
@@ -419,7 +839,39 @@ fn section_title<'a>(num: &'a str, titulo: &'a str) -> Element<'a, EmitirMessage
 pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     let (subtotal, descuento, iva, total) = state.calcular_resumen_en_vivo();
 
-    // 1. Cliente
+    // 0. Tipo de comprobante y Punto de Emisión
+    let punto_actual = OpcionPuntoEmision {
+        establecimiento: state.establecimiento.clone(),
+        punto_emision: state.punto_emision.clone(),
+    };
+    let selector_tipo_card = container(
+        row![
+            text("Tipo de comprobante:").size(13),
+            pick_list(
+                OpcionTipoComprobante::TODAS,
+                Some(OpcionTipoComprobante(state.tipo_comprobante)),
+                EmitirMessage::TipoComprobanteChanged,
+            )
+            .style(pick_rounded_style)
+            .width(Length::Fixed(245.0)),
+            space::horizontal(),
+            text("Punto de emisión:").size(13),
+            pick_list(
+                state.puntos_emision.clone(),
+                Some(punto_actual),
+                EmitirMessage::SeleccionarPuntoEmision,
+            )
+            .style(pick_rounded_style)
+            .width(Length::Fixed(110.0)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding(14)
+    .style(card_style)
+    .width(Length::Fill);
+
+    // 1. Cliente / Sujeto Retenido
     let cliente_card = container(
         column![
             row![
@@ -577,10 +1029,95 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
         tabla = tabla.push(fila);
     }
 
-    let detalles_card = container(
-        column![
+    // 2. Detalles o Retenciones (y datos de Nota de Crédito si aplica)
+    let detalles_card = if state.tipo_comprobante == TipoComprobante::Retencion {
+        let mut tabla_ret = column![
             row![
-                section_title("2", "Detalles de la Factura"),
+                text("IMP. (1=Rta,2=IVA)").size(11).style(text_muted_style).width(Length::Fixed(110.0)),
+                text("CÓD. RET.").size(11).style(text_muted_style).width(Length::Fixed(85.0)),
+                text("BASE IMP.").size(11).style(text_muted_style).width(Length::Fixed(95.0)),
+                text("% RET.").size(11).style(text_muted_style).width(Length::Fixed(70.0)),
+                text("DOC. SUSTENTO (15 DIG)").size(11).style(text_muted_style).width(Length::Fill),
+                text("FECHA DOC.").size(11).style(text_muted_style).width(Length::Fixed(105.0)),
+                space::horizontal().width(Length::Fixed(34.0)),
+            ]
+            .spacing(8)
+        ]
+        .spacing(8);
+
+        for (idx, l) in state.ret_lineas.iter().enumerate() {
+            tabla_ret = tabla_ret.push(
+                row![
+                    text_input("1", &l.codigo)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::RetCodigoChanged(idx, v))
+                        .width(Length::Fixed(110.0)),
+                    text_input("303", &l.codigo_retencion)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::RetCodigoRetChanged(idx, v))
+                        .width(Length::Fixed(85.0)),
+                    text_input("100.00", &l.base_imponible)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::RetBaseChanged(idx, v))
+                        .width(Length::Fixed(95.0)),
+                    text_input("10", &l.porcentaje_retener)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::RetPorcentajeChanged(idx, v))
+                        .width(Length::Fixed(70.0)),
+                    text_input("001001000000001", &l.num_doc_sustento)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::RetNumDocChanged(idx, v))
+                        .width(Length::Fill),
+                    text_input("2026-12-12", &l.fecha_doc_sustento)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::RetFechaDocChanged(idx, v))
+                        .width(Length::Fixed(105.0)),
+                    button(text("×").size(15))
+                        .padding([5, 10])
+                        .style(danger_soft_btn_style)
+                        .on_press(EmitirMessage::EliminarLineaRetencion(idx))
+                        .width(Length::Fixed(34.0)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        container(
+            column![
+                row![
+                    section_title("2", "Impuestos Retenidos"),
+                    space::horizontal(),
+                    text("Periodo fiscal (MM/YYYY):").size(12).style(text_muted_style),
+                    text_input("12/2026", &state.ret_periodo_fiscal)
+                        .style(input_rounded_style)
+                        .on_input(EmitirMessage::RetPeriodoChanged)
+                        .width(Length::Fixed(100.0)),
+                    button(text("+ Retención").size(13))
+                        .padding([7, 12])
+                        .style(secondary_btn_style)
+                        .on_press(EmitirMessage::AgregarLineaRetencion),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                tabla_ret,
+            ]
+            .spacing(12),
+        )
+        .padding(18)
+        .style(card_style)
+        .width(Length::Fill)
+    } else {
+        let mut det_col = column![
+            row![
+                section_title(
+                    "2",
+                    if state.tipo_comprobante == TipoComprobante::NotaCredito {
+                        "Detalles de la Nota de Crédito"
+                    } else {
+                        "Detalles de la Factura"
+                    }
+                ),
                 space::horizontal(),
                 combo_box(
                     &state.productos_combo,
@@ -597,77 +1134,164 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            tabla,
         ]
-        .spacing(12),
-    )
-    .padding(18)
-    .style(card_style)
-    .width(Length::Fill);
+        .spacing(12);
 
-    // 3. Pago y Totales
-    let opciones_pago = container(
-        column![
-            section_title("3", "Emisión y Forma de Pago"),
-            row![
-                column![
-                    text("Estab.").size(11).style(text_muted_style),
-                    text_input("001", &state.establecimiento)
+        if state.tipo_comprobante == TipoComprobante::NotaCredito {
+            det_col = det_col.push(
+                row![
+                    text_input("Factura mod. (001-001-000000001)", &state.nc_num_doc_modificado)
                         .style(input_rounded_style)
-                        .on_input(EmitirMessage::EstablecimientoChanged)
-                        .width(Length::Fixed(64.0)),
-                ]
-                .spacing(4),
-                column![
-                    text("Pto. Emi.").size(11).style(text_muted_style),
-                    text_input("001", &state.punto_emision)
+                        .on_input(EmitirMessage::NcNumDocChanged)
+                        .width(Length::Fixed(220.0)),
+                    text_input("Fecha doc. (YYYY-MM-DD)", &state.nc_fecha_doc_sustento)
                         .style(input_rounded_style)
-                        .on_input(EmitirMessage::PuntoEmisionChanged)
-                        .width(Length::Fixed(64.0)),
-                ]
-                .spacing(4),
-                column![
-                    text("Plazo (días)").size(11).style(text_muted_style),
-                    text_input("0", &state.plazo_dias)
+                        .on_input(EmitirMessage::NcFechaDocChanged)
+                        .width(Length::Fixed(160.0)),
+                    text_input("Motivo de modificación", &state.nc_motivo)
                         .style(input_rounded_style)
-                        .on_input(EmitirMessage::PlazoDiasChanged)
-                        .width(Length::Fixed(80.0)),
+                        .on_input(EmitirMessage::NcMotivoChanged)
+                        .width(Length::Fill),
                 ]
-                .spacing(4),
-                column![
-                    text("Algoritmo de firma").size(11).style(text_muted_style),
-                    pick_list(
-                        OpcionAlgoritmo::TODOS,
-                        Some(OpcionAlgoritmo(state.algoritmo_firma)),
-                        EmitirMessage::AlgoritmoChanged,
-                    )
-                    .style(pick_rounded_style)
-                    .width(Length::Fill),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-            ]
-            .spacing(10),
+                .spacing(10),
+            );
+        }
+
+        det_col = det_col.push(tabla);
+        container(det_col)
+            .padding(18)
+            .style(card_style)
+            .width(Length::Fill)
+    };
+
+    // 3. Pago, Propina, Info Adicional y Totales
+    let mut opciones_col = column![
+        section_title("3", "Emisión, Pagos e Información Adicional"),
+        row![
             column![
-                text("Forma de pago SRI").size(11).style(text_muted_style),
+                text("Estab.").size(11).style(text_muted_style),
+                text_input("001", &state.establecimiento)
+                    .style(input_rounded_style)
+                    .on_input(EmitirMessage::EstablecimientoChanged)
+                    .width(Length::Fixed(64.0)),
+            ]
+            .spacing(4),
+            column![
+                text("Pto. Emi.").size(11).style(text_muted_style),
+                text_input("001", &state.punto_emision)
+                    .style(input_rounded_style)
+                    .on_input(EmitirMessage::PuntoEmisionChanged)
+                    .width(Length::Fixed(64.0)),
+            ]
+            .spacing(4),
+            column![
+                text("Propina ($)").size(11).style(text_muted_style),
+                text_input("0.00", &state.propina)
+                    .style(input_rounded_style)
+                    .on_input(EmitirMessage::PropinaChanged)
+                    .width(Length::Fixed(80.0)),
+            ]
+            .spacing(4),
+            column![
+                text("Algoritmo de firma").size(11).style(text_muted_style),
                 pick_list(
-                    OpcionFormaPago::TODAS.to_vec(),
-                    Some(state.forma_pago.clone()),
-                    EmitirMessage::FormaPagoChanged,
+                    OpcionAlgoritmo::TODOS,
+                    Some(OpcionAlgoritmo(state.algoritmo_firma)),
+                    EmitirMessage::AlgoritmoChanged,
                 )
                 .style(pick_rounded_style)
                 .width(Length::Fill),
             ]
-            .spacing(4),
-            checkbox(state.enviar_correo)
-                .label("Enviar XML autorizado + RIDE PDF por correo automáticamente")
-                .on_toggle(EmitirMessage::EnviarCorreoToggled),
+            .spacing(4)
+            .width(Length::Fill),
         ]
-        .spacing(12),
-    )
-    .padding(18)
-    .style(card_style)
-    .width(Length::FillPortion(3));
+        .spacing(10),
+    ]
+    .spacing(10);
+
+    if state.tipo_comprobante == TipoComprobante::Factura {
+        opciones_col = opciones_col.push(
+            row![
+                text("Formas de pago SRI").size(12).style(text_muted_style),
+                space::horizontal(),
+                button(text("+ Forma de pago").size(11))
+                    .padding([4, 9])
+                    .style(secondary_btn_style)
+                    .on_press(EmitirMessage::AgregarFormaPago),
+            ]
+            .align_y(Alignment::Center),
+        );
+        for (idx, fp) in state.formas_pago.iter().enumerate() {
+            opciones_col = opciones_col.push(
+                row![
+                    pick_list(
+                        OpcionFormaPago::TODAS.to_vec(),
+                        Some(fp.forma_pago.clone()),
+                        move |sel| EmitirMessage::FormaPagoItemChanged(idx, sel),
+                    )
+                    .style(pick_rounded_style)
+                    .width(Length::Fill),
+                    text_input("Monto (opc.)", &fp.monto)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::FormaPagoMontoChanged(idx, v))
+                        .width(Length::Fixed(95.0)),
+                    text_input("Días", &fp.plazo_dias)
+                        .style(input_rounded_style)
+                        .on_input(move |v| EmitirMessage::FormaPagoPlazoChanged(idx, v))
+                        .width(Length::Fixed(60.0)),
+                    button(text("×").size(13))
+                        .padding([4, 8])
+                        .style(danger_soft_btn_style)
+                        .on_press(EmitirMessage::EliminarFormaPago(idx)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+
+    opciones_col = opciones_col.push(
+        row![
+            text("Información adicional (opcional)").size(12).style(text_muted_style),
+            space::horizontal(),
+            button(text("+ Campo adicional").size(11))
+                .padding([4, 9])
+                .style(secondary_btn_style)
+                .on_press(EmitirMessage::AgregarInfoAdicional),
+        ]
+        .align_y(Alignment::Center),
+    );
+    for (idx, campo) in state.info_adicional.iter().enumerate() {
+        opciones_col = opciones_col.push(
+            row![
+                text_input("Nombre (ej. Orden)", &campo.nombre)
+                    .style(input_rounded_style)
+                    .on_input(move |v| EmitirMessage::InfoNombreChanged(idx, v))
+                    .width(Length::Fixed(160.0)),
+                text_input("Valor", &campo.valor)
+                    .style(input_rounded_style)
+                    .on_input(move |v| EmitirMessage::InfoValorChanged(idx, v))
+                    .width(Length::Fill),
+                button(text("×").size(13))
+                    .padding([4, 8])
+                    .style(danger_soft_btn_style)
+                    .on_press(EmitirMessage::EliminarInfoAdicional(idx)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    opciones_col = opciones_col.push(
+        checkbox(state.enviar_correo)
+            .label("Enviar XML autorizado + RIDE PDF por correo automáticamente")
+            .on_toggle(EmitirMessage::EnviarCorreoToggled),
+    );
+
+    let opciones_pago = container(opciones_col)
+        .padding(18)
+        .style(card_style)
+        .width(Length::FillPortion(3));
 
     let mut emitir_btn = button(
         text(if state.emitiendo {
@@ -723,6 +1347,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     .width(Length::FillPortion(2));
 
     let mut cuerpo = column![
+        selector_tipo_card,
         cliente_card,
         detalles_card,
         row![opciones_pago, totales_card].spacing(14),
@@ -954,6 +1579,7 @@ mod tests {
         for ident in ["9999999999999", "1790016919001", "1710034065", "AB123"] {
             let reg = FacturaRegistro {
                 id: Some(1),
+                tipo_comprobante: TipoComprobante::Factura,
                 clave_acceso: "123".to_string(),
                 ambiente: Ambiente::Pruebas,
                 establecimiento: "001".to_string(),
@@ -976,6 +1602,7 @@ mod tests {
                 xml_autorizado_path: None,
                 ride_pdf_path: None,
                 correo_enviado: false,
+                snapshot_json: None,
             };
             st.cargar_desde_duplicado(&reg, vec![], Some("Dir".to_string()), None);
         }
@@ -1014,6 +1641,54 @@ mod tests {
             correo_enviado: false,
             nota_correo: Some("Sin SMTP".to_string()),
         });
+        let _ = view_emitir(&st);
+
+        // Fase 3: propina, múltiples formas de pago, infoAdicional, Nota de Crédito y Retención
+        update_emitir(&mut st, EmitirMessage::LimpiarFormulario);
+        update_emitir(&mut st, EmitirMessage::UsarConsumidorFinal);
+        update_emitir(&mut st, EmitirMessage::LineaDescripcionChanged(0, "Servicio".to_string()));
+        update_emitir(&mut st, EmitirMessage::LineaPrecioChanged(0, "10.00".to_string()));
+        update_emitir(&mut st, EmitirMessage::PropinaChanged("1.50".to_string()));
+        update_emitir(&mut st, EmitirMessage::AgregarFormaPago);
+        update_emitir(&mut st, EmitirMessage::FormaPagoMontoChanged(0, "5.00".to_string()));
+        update_emitir(&mut st, EmitirMessage::FormaPagoMontoChanged(1, "8.00".to_string()));
+        update_emitir(&mut st, EmitirMessage::AgregarInfoAdicional);
+        update_emitir(&mut st, EmitirMessage::InfoNombreChanged(0, "Orden".to_string()));
+        update_emitir(&mut st, EmitirMessage::InfoValorChanged(0, "OC-1".to_string()));
+        assert!(matches!(
+            st.construir_solicitud_comprobante().unwrap(),
+            SolicitudComprobante::Factura(_)
+        ));
+        let _ = view_emitir(&st);
+
+        update_emitir(
+            &mut st,
+            EmitirMessage::TipoComprobanteChanged(OpcionTipoComprobante(
+                TipoComprobante::NotaCredito,
+            )),
+        );
+        update_emitir(
+            &mut st,
+            EmitirMessage::NcNumDocChanged("001-001-000000001".to_string()),
+        );
+        update_emitir(&mut st, EmitirMessage::NcMotivoChanged("Devolución".to_string()));
+        assert!(matches!(
+            st.construir_solicitud_comprobante().unwrap(),
+            SolicitudComprobante::NotaCredito(_)
+        ));
+        let _ = view_emitir(&st);
+
+        update_emitir(
+            &mut st,
+            EmitirMessage::TipoComprobanteChanged(OpcionTipoComprobante(
+                TipoComprobante::Retencion,
+            )),
+        );
+        update_emitir(&mut st, EmitirMessage::RetPeriodoChanged("12/2026".to_string()));
+        assert!(matches!(
+            st.construir_solicitud_comprobante().unwrap(),
+            SolicitudComprobante::Retencion(_)
+        ));
         let _ = view_emitir(&st);
     }
 }
