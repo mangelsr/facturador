@@ -12,7 +12,9 @@ use rust_decimal::Decimal;
 
 use crate::app_service::{ResultadoFlujoEmision, SolicitudEmision};
 use crate::domain::identificacion::validar_identificacion;
-use crate::domain::{DetalleFactura, TarifaIva, TipoIdentificacion, redondear_2};
+use crate::domain::{
+    DetalleFactura, TarifaIva, TipoIdentificacion, calcular_base_linea, calcular_totales_preview,
+};
 use crate::sri::firma::AlgoritmoFirma;
 use crate::storage::models::{Cliente, EstadoFactura, FacturaRegistro, Producto};
 use crate::ui::theme::{
@@ -272,24 +274,23 @@ impl EmitirState {
     }
 
     fn calcular_resumen_en_vivo(&self) -> (Decimal, Decimal, Decimal, Decimal) {
-        let mut sub_sin_imp = Decimal::ZERO;
-        let mut total_desc = Decimal::ZERO;
-        let mut total_iva = Decimal::ZERO;
-        let cien = Decimal::from(100);
-
-        for l in &self.lineas {
-            let cant = Decimal::from_str(l.cantidad.trim()).unwrap_or(Decimal::ZERO);
-            let precio = Decimal::from_str(l.precio_unitario.trim()).unwrap_or(Decimal::ZERO);
-            let desc = Decimal::from_str(l.descuento.trim()).unwrap_or(Decimal::ZERO);
-            let base = redondear_2((cant * precio) - desc).max(Decimal::ZERO);
-            let iva = redondear_2(base * l.tarifa_iva.porcentaje() / cien);
-
-            sub_sin_imp = redondear_2(sub_sin_imp + base);
-            total_desc = redondear_2(total_desc + redondear_2(desc.max(Decimal::ZERO)));
-            total_iva = redondear_2(total_iva + iva);
-        }
-        let total = redondear_2(sub_sin_imp + total_iva);
-        (sub_sin_imp, total_desc, total_iva, total)
+        let parsed: Vec<(Decimal, Decimal, Decimal, TarifaIva)> = self
+            .lineas
+            .iter()
+            .map(|l| {
+                let cant = Decimal::from_str(l.cantidad.trim()).unwrap_or(Decimal::ZERO);
+                let precio = Decimal::from_str(l.precio_unitario.trim()).unwrap_or(Decimal::ZERO);
+                let desc = Decimal::from_str(l.descuento.trim()).unwrap_or(Decimal::ZERO);
+                (cant, precio, desc, l.tarifa_iva)
+            })
+            .collect();
+        let tot = calcular_totales_preview(&parsed, Decimal::ZERO);
+        (
+            tot.total_sin_impuestos,
+            tot.total_descuento,
+            tot.total_iva,
+            tot.importe_total,
+        )
     }
 }
 
@@ -531,7 +532,7 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
         let cant = Decimal::from_str(linea.cantidad.trim()).unwrap_or(Decimal::ZERO);
         let precio = Decimal::from_str(linea.precio_unitario.trim()).unwrap_or(Decimal::ZERO);
         let desc = Decimal::from_str(linea.descuento.trim()).unwrap_or(Decimal::ZERO);
-        let base_linea = redondear_2((cant * precio) - desc).max(Decimal::ZERO);
+        let base_linea = calcular_base_linea(cant, precio, desc);
 
         let fila = row![
             text_input("Código", &linea.codigo_principal)

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use keyring::Entry;
+use tracing::warn;
 
 const SERVICIO_KEYRING: &str = "ec.facturador.sri";
 
@@ -49,9 +50,15 @@ impl AlmacenSecretos {
         match Entry::new(SERVICIO_KEYRING, clave) {
             Ok(entry) => match entry.set_password(valor) {
                 Ok(()) => Ok(true),
-                Err(_) => Ok(false),
+                Err(e) => {
+                    warn!(clave = %clave, error = %e, "No se pudo guardar secreto en keyring del sistema");
+                    Ok(false)
+                }
             },
-            Err(_) => Ok(false),
+            Err(e) => {
+                warn!(clave = %clave, error = %e, "No se pudo inicializar entrada en keyring del sistema");
+                Ok(false)
+            }
         }
     }
 
@@ -82,7 +89,10 @@ impl AlmacenSecretos {
                 Ok(Some(val))
             }
             Err(keyring::Error::NoEntry) | Err(keyring::Error::NoDefaultStore) => Ok(None),
-            Err(_) => Ok(None),
+            Err(e) => {
+                warn!(clave = %clave, error = %e, "Error leyendo secreto del keyring del sistema");
+                Ok(None)
+            }
         }
     }
 

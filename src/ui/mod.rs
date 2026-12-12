@@ -6,24 +6,21 @@ pub mod emitir;
 pub mod historial;
 pub mod theme;
 
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use iced::keyboard::{self, Key};
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 
 use crate::app_service::{
-    ResultadoFlujoEmision, cargar_detalles_para_duplicar, emitir_factura_completa_con_cliente,
-    exportar_clientes_csv, exportar_productos_csv, generar_ride_desde_registro,
-    importar_clientes_csv, importar_productos_csv, inspeccionar_p12,
-    reconsultar_autorizacion_factura_con_cliente, reenviar_factura_al_sri_con_cliente,
-    reenviar_factura_email,
+    AppServices, InfoCertificado, ResultadoFlujoEmision, ResumenImportacionCsv,
+    cargar_detalles_para_duplicar, exportar_clientes_csv, exportar_productos_csv,
+    inspeccionar_p12,
 };
 use crate::domain::Ambiente;
 use crate::email::probar_conexion_smtp;
 use crate::ride::abrir_pdf_en_visor;
-use crate::sri::soap::ClienteSri;
 use crate::storage::SqliteStorage;
 use crate::storage::models::FiltroFacturas;
 use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD, SECRETO_SMTP_PASSWORD};
@@ -58,19 +55,19 @@ pub enum Message {
     EmisionTerminada(Result<ResultadoFlujoEmision, String>),
     EnvioSriTerminado(Result<ResultadoFlujoEmision, String>),
     ReconsultaTerminada(Result<ResultadoFlujoEmision, String>),
+    RideGeneradoParaAbrir(Result<PathBuf, String>),
+    P12Verificado(Result<(InfoCertificado, bool), String>),
     ReenvioTerminado(Result<(), String>),
     PruebaSmtpTerminada(Result<bool, String>),
-    ClientesCsvImportado(Option<String>),
-    ProductosCsvImportado(Option<String>),
+    ClientesCsvImportado(Option<Result<ResumenImportacionCsv, String>>),
+    ProductosCsvImportado(Option<Result<ResumenImportacionCsv, String>>),
     CsvExportado(Result<String, String>),
     AtajoTeclado(keyboard::Event),
     NoOp,
 }
 
 pub struct FacturadorApp {
-    db: Arc<SqliteStorage>,
-    secretos: Arc<AlmacenSecretos>,
-    cliente_sri: ClienteSri,
+    services: AppServices,
     vista_actual: Vista,
     ambiente_activo: Ambiente,
     modo_oscuro: bool,
@@ -89,8 +86,10 @@ impl FacturadorApp {
     }
 
     pub fn con_dependencias(db: Arc<SqliteStorage>, secretos: Arc<AlmacenSecretos>) -> Self {
-        let cliente_sri =
-            ClienteSri::nuevo().expect("no se pudo inicializar cliente HTTP/SOAP SRI");
+        let services =
+            AppServices::nuevo(db, secretos).expect("no se pudo inicializar servicios de aplicación");
+        let db = &services.db;
+        let secretos = &services.secretos;
 
         let clientes = db.buscar_clientes("").unwrap_or_default();
         let productos = db.buscar_productos("").unwrap_or_default();
@@ -159,9 +158,7 @@ impl FacturadorApp {
         };
 
         Self {
-            db,
-            secretos,
-            cliente_sri,
+            services,
             vista_actual: vista_inicial,
             ambiente_activo,
             modo_oscuro,
@@ -182,8 +179,8 @@ impl FacturadorApp {
     }
 
     fn recargar_catalogos(&mut self) {
-        let clientes = self.db.buscar_clientes("").unwrap_or_default();
-        let productos = self.db.buscar_productos("").unwrap_or_default();
+        let clientes = self.services.db.buscar_clientes("").unwrap_or_default();
+        let productos = self.services.db.buscar_productos("").unwrap_or_default();
         self.emitir.recargar_combos(&clientes, &productos);
         self.catalogos.clientes = clientes;
         self.catalogos.productos = productos;
@@ -191,6 +188,7 @@ impl FacturadorApp {
 
     fn recargar_historial(&mut self) {
         self.historial.facturas = self
+            .services
             .db
             .buscar_facturas(&FiltroFacturas {
                 texto: Some(self.historial.filtro_texto.clone()),
@@ -215,7 +213,7 @@ impl FacturadorApp {
             Message::AlternarTema => {
                 self.modo_oscuro = !self.modo_oscuro;
                 let valor = if self.modo_oscuro { "1" } else { "0" };
-                let _ = self.db.guardar_preferencia("tema_oscuro", valor);
+                let _ = self.services.db.guardar_preferencia("tema_oscuro", valor);
                 self.estado_global = if self.modo_oscuro {
                     "Modo oscuro activado.".to_string()
                 } else {
@@ -296,6 +294,42 @@ impl FacturadorApp {
                 }
                 Task::none()
             }
+            Message::RideGeneradoParaAbrir(res) => {
+                self.historial.clave_ocupada = None;
+                match res {
+                    Ok(path) => {
+                        if let Err(e) = abrir_pdf_en_visor(&path) {
+                            self.estado_global = format!("Error al abrir PDF: {e}");
+                        } else {
+                            self.estado_global = format!("RIDE PDF abierto: {}", path.display());
+                        }
+                        self.recargar_historial();
+                    }
+                    Err(e) => {
+                        self.estado_global = format!("No se pudo generar RIDE: {e}");
+                    }
+                }
+                Task::none()
+            }
+            Message::P12Verificado(res) => {
+                match res {
+                    Ok((info, persisted)) => {
+                        self.config.info_certificado = Some(info);
+                        self.config.mensaje_ok = Some(if persisted {
+                            "Certificado verificado y clave guardada en el keyring del sistema."
+                                .to_string()
+                        } else {
+                            "Certificado verificado (clave guardada en memoria para esta sesión)."
+                                .to_string()
+                        });
+                    }
+                    Err(e) => {
+                        self.config.info_certificado = None;
+                        self.config.mensaje_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
             Message::ReenvioTerminado(res) => {
                 self.historial.clave_ocupada = None;
                 match res {
@@ -326,17 +360,17 @@ impl FacturadorApp {
                 }
                 Task::none()
             }
-            Message::ClientesCsvImportado(Some(contenido)) => {
-                match importar_clientes_csv(&self.db, &contenido) {
-                    Ok(res) => {
+            Message::ClientesCsvImportado(Some(res)) => {
+                match res {
+                    Ok(r) => {
                         self.recargar_catalogos();
-                        self.estado_global = if res.omitidos > 0 {
+                        self.estado_global = if r.omitidos > 0 {
                             format!(
                                 "Clientes importados desde CSV: {} (omitidos: {})",
-                                res.importados, res.omitidos
+                                r.importados, r.omitidos
                             )
                         } else {
-                            format!("Clientes importados desde CSV: {}", res.importados)
+                            format!("Clientes importados desde CSV: {}", r.importados)
                         };
                     }
                     Err(e) => {
@@ -345,17 +379,17 @@ impl FacturadorApp {
                 }
                 Task::none()
             }
-            Message::ProductosCsvImportado(Some(contenido)) => {
-                match importar_productos_csv(&self.db, &contenido) {
-                    Ok(res) => {
+            Message::ProductosCsvImportado(Some(res)) => {
+                match res {
+                    Ok(r) => {
                         self.recargar_catalogos();
-                        self.estado_global = if res.omitidos > 0 {
+                        self.estado_global = if r.omitidos > 0 {
                             format!(
                                 "Productos importados desde CSV: {} (omitidos: {})",
-                                res.importados, res.omitidos
+                                r.importados, r.omitidos
                             )
                         } else {
-                            format!("Productos importados desde CSV: {}", res.importados)
+                            format!("Productos importados desde CSV: {}", r.importados)
                         };
                     }
                     Err(e) => {
@@ -384,20 +418,13 @@ impl FacturadorApp {
                     self.emitir.emitiendo = true;
                     self.emitir.error_validacion = None;
                     self.estado_global = "Firmando comprobante y comunicando con SRI...".to_string();
-                    let db = Arc::clone(&self.db);
-                    let secretos = Arc::clone(&self.secretos);
-                    let cliente_sri = self.cliente_sri.clone();
+                    let services = self.services.clone();
                     Task::perform(
                         async move {
-                            emitir_factura_completa_con_cliente(
-                                db,
-                                secretos,
-                                solicitud,
-                                &cliente_sri,
-                                Duration::from_secs(2),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())
+                            services
+                                .emitir_factura(solicitud)
+                                .await
+                                .map_err(|e| e.to_string())
                         },
                         Message::EmisionTerminada,
                     )
@@ -442,15 +469,18 @@ impl FacturadorApp {
                 Task::none()
             }
             HistorialMessage::AbrirRide(clave) => {
-                match generar_ride_desde_registro(&self.db, &clave) {
-                    Ok(path) => {
-                        if let Err(e) = abrir_pdf_en_visor(&path) {
-                            self.estado_global = format!("Error al abrir PDF: {e}");
-                        }
-                    }
-                    Err(e) => self.estado_global = format!("No se pudo generar RIDE: {e}"),
-                }
-                Task::none()
+                self.historial.clave_ocupada = Some(clave.clone());
+                self.estado_global = "Generando RIDE PDF...".to_string();
+                let services = self.services.clone();
+                Task::perform(
+                    async move {
+                        services
+                            .generar_ride(clave)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::RideGeneradoParaAbrir,
+                )
             }
             HistorialMessage::CopiarClave(clave) => {
                 self.estado_global = "Clave de acceso copiada al portapapeles.".to_string();
@@ -459,18 +489,13 @@ impl FacturadorApp {
             HistorialMessage::ReenviarSri(clave) => {
                 self.historial.clave_ocupada = Some(clave.clone());
                 self.estado_global = "Enviando comprobante firmado al SRI...".to_string();
-                let db = Arc::clone(&self.db);
-                let cliente_sri = self.cliente_sri.clone();
+                let services = self.services.clone();
                 Task::perform(
                     async move {
-                        reenviar_factura_al_sri_con_cliente(
-                            db,
-                            clave,
-                            &cliente_sri,
-                            Duration::from_secs(2),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())
+                        services
+                            .reenviar_factura_sri(clave)
+                            .await
+                            .map_err(|e| e.to_string())
                     },
                     Message::EnvioSriTerminado,
                 )
@@ -478,11 +503,11 @@ impl FacturadorApp {
             HistorialMessage::ReconsultarSri(clave) => {
                 self.historial.clave_ocupada = Some(clave.clone());
                 self.estado_global = "Consultando autorización en SRI...".to_string();
-                let db = Arc::clone(&self.db);
-                let cliente_sri = self.cliente_sri.clone();
+                let services = self.services.clone();
                 Task::perform(
                     async move {
-                        reconsultar_autorizacion_factura_con_cliente(db, clave, &cliente_sri)
+                        services
+                            .reconsultar_autorizacion(clave)
                             .await
                             .map_err(|e| e.to_string())
                     },
@@ -490,7 +515,7 @@ impl FacturadorApp {
                 )
             }
             HistorialMessage::DuplicarFactura(clave) => {
-                match cargar_detalles_para_duplicar(&self.db, &clave) {
+                match cargar_detalles_para_duplicar(&self.services.db, &clave) {
                     Ok((reg, detalles, dir, correo)) => {
                         self.emitir.cargar_desde_duplicado(&reg, detalles, dir, correo);
                         self.vista_actual = Vista::Emitir;
@@ -506,11 +531,11 @@ impl FacturadorApp {
             HistorialMessage::ReenviarCorreo(clave) => {
                 self.historial.clave_ocupada = Some(clave.clone());
                 self.estado_global = "Enviando correo SMTP al cliente...".to_string();
-                let db = Arc::clone(&self.db);
-                let secretos = Arc::clone(&self.secretos);
+                let services = self.services.clone();
                 Task::perform(
                     async move {
-                        reenviar_factura_email(db, secretos, clave, None)
+                        services
+                            .reenviar_email(clave, None)
                             .await
                             .map_err(|e| e.to_string())
                     },
@@ -523,7 +548,7 @@ impl FacturadorApp {
     fn handle_catalogos(&mut self, msg: CatalogosMessage) -> Task<Message> {
         match msg {
             CatalogosMessage::GuardarCliente => match self.catalogos.construir_cliente() {
-                Ok(c) => match self.db.guardar_cliente(&c) {
+                Ok(c) => match self.services.db.guardar_cliente(&c) {
                     Ok(_) => {
                         self.catalogos.limpiar_cliente();
                         self.recargar_catalogos();
@@ -534,7 +559,7 @@ impl FacturadorApp {
                 Err(e) => self.catalogos.error_form = Some(e),
             },
             CatalogosMessage::EliminarCliente(id) => {
-                if let Err(e) = self.db.eliminar_cliente(id) {
+                if let Err(e) = self.services.db.eliminar_cliente(id) {
                     self.catalogos.error_form = Some(e.to_string());
                 } else {
                     self.recargar_catalogos();
@@ -542,7 +567,7 @@ impl FacturadorApp {
                 }
             }
             CatalogosMessage::GuardarProducto => match self.catalogos.construir_producto() {
-                Ok(p) => match self.db.guardar_producto(&p) {
+                Ok(p) => match self.services.db.guardar_producto(&p) {
                     Ok(_) => {
                         self.catalogos.limpiar_producto();
                         self.recargar_catalogos();
@@ -553,7 +578,7 @@ impl FacturadorApp {
                 Err(e) => self.catalogos.error_form = Some(e),
             },
             CatalogosMessage::EliminarProducto(id) => {
-                if let Err(e) = self.db.eliminar_producto(id) {
+                if let Err(e) = self.services.db.eliminar_producto(id) {
                     self.catalogos.error_form = Some(e.to_string());
                 } else {
                     self.recargar_catalogos();
@@ -588,13 +613,19 @@ impl FacturadorApp {
                 );
             }
             CatalogosMessage::ImportarClientesCsv => {
+                let services = self.services.clone();
                 return Task::perform(
-                    async {
+                    async move {
                         let file = rfd::AsyncFileDialog::new()
                             .add_filter("CSV", &["csv"])
                             .pick_file()
                             .await?;
-                        std::fs::read_to_string(file.path()).ok()
+                        Some(
+                            services
+                                .importar_clientes_csv_archivo(file.path().to_path_buf())
+                                .await
+                                .map_err(|e| e.to_string()),
+                        )
                     },
                     Message::ClientesCsvImportado,
                 );
@@ -627,13 +658,19 @@ impl FacturadorApp {
                 );
             }
             CatalogosMessage::ImportarProductosCsv => {
+                let services = self.services.clone();
                 return Task::perform(
-                    async {
+                    async move {
                         let file = rfd::AsyncFileDialog::new()
                             .add_filter("CSV", &["csv"])
                             .pick_file()
                             .await?;
-                        std::fs::read_to_string(file.path()).ok()
+                        Some(
+                            services
+                                .importar_productos_csv_archivo(file.path().to_path_buf())
+                                .await
+                                .map_err(|e| e.to_string()),
+                        )
                     },
                     Message::ProductosCsvImportado,
                 );
@@ -675,27 +712,18 @@ impl FacturadorApp {
                         Some("Selecciona primero el archivo .p12.".to_string());
                     return Task::none();
                 }
-                match inspeccionar_p12(self.config.p12_path.trim(), &self.config.p12_password) {
-                    Ok(info) => {
-                        let persisted = self
-                            .secretos
-                            .guardar(SECRETO_P12_PASSWORD, &self.config.p12_password)
-                            .unwrap_or(false);
-                        self.config.info_certificado = Some(info);
-                        self.config.mensaje_ok = Some(if persisted {
-                            "Certificado verificado y clave guardada en el keyring del sistema."
-                                .to_string()
-                        } else {
-                            "Certificado verificado (clave guardada en memoria para esta sesión)."
-                                .to_string()
-                        });
-                    }
-                    Err(e) => {
-                        self.config.info_certificado = None;
-                        self.config.mensaje_error = Some(e.to_string());
-                    }
-                }
-                Task::none()
+                let services = self.services.clone();
+                let path = self.config.p12_path.trim().to_string();
+                let pass = self.config.p12_password.clone();
+                Task::perform(
+                    async move {
+                        services
+                            .verificar_y_guardar_p12(path, pass)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::P12Verificado,
+                )
             }
             ConfigMessage::GuardarEmisor => match self.config.construir_emisor() {
                 Ok(emisor) => {
@@ -713,9 +741,10 @@ impl FacturadorApp {
                         );
                         return Task::none();
                     }
-                    if let Err(e) = self.db.guardar_emisor(&emisor) {
+                    if let Err(e) = self.services.db.guardar_emisor(&emisor) {
                         self.config.mensaje_error = Some(e.to_string());
-                    } else if let Err(e) = self.db.guardar_punto_emision(&estab, &pto, seq) {
+                    } else if let Err(e) = self.services.db.guardar_punto_emision(&estab, &pto, seq)
+                    {
                         self.config.mensaje_error = Some(e.to_string());
                     } else {
                         self.ambiente_activo = emisor.ambiente;
@@ -734,10 +763,11 @@ impl FacturadorApp {
             },
             ConfigMessage::GuardarSmtp => match self.config.construir_smtp() {
                 Ok(smtp) => {
-                    if let Err(e) = self.db.guardar_smtp(&smtp) {
+                    if let Err(e) = self.services.db.guardar_smtp(&smtp) {
                         self.config.mensaje_error = Some(e.to_string());
                     } else {
                         let _ = self
+                            .services
                             .secretos
                             .guardar(SECRETO_SMTP_PASSWORD, &self.config.smtp_password);
                         self.config.mensaje_ok = Some("Configuración SMTP guardada.".to_string());
@@ -1208,18 +1238,43 @@ mod tests {
             nota_correo: None,
         })));
         let _ = app.update(Message::ReconsultaTerminada(Err("fallo".to_string())));
+        let _ = app.update(Message::RideGeneradoParaAbrir(Ok(std::path::PathBuf::from(
+            "/tmp/no_existe_ride_ui.pdf",
+        ))));
+        let _ = app.update(Message::RideGeneradoParaAbrir(Err("fallo ride".to_string())));
+        let _ = app.update(Message::P12Verificado(Ok((
+            InfoCertificado {
+                titular: "CN=UI".to_string(),
+                emisor: "CN=CA".to_string(),
+                serial_decimal: "1".to_string(),
+                valido_desde: "2026".to_string(),
+                valido_hasta: "2027".to_string(),
+            },
+            false,
+        ))));
+        let _ = app.update(Message::P12Verificado(Err("clave mala".to_string())));
         let _ = app.update(Message::ReenvioTerminado(Ok(())));
         let _ = app.update(Message::ReenvioTerminado(Err("fallo".to_string())));
         let _ = app.update(Message::PruebaSmtpTerminada(Ok(true)));
         let _ = app.update(Message::PruebaSmtpTerminada(Ok(false)));
         let _ = app.update(Message::PruebaSmtpTerminada(Err("fallo".to_string())));
 
-        // CSV importar y exportar
-        let csv_clientes = "tipo,id,razon,dir,tel,correo\n04,1790016919001,EMP,Quito,022,a@b.ec\n06,PASS1,EXT,,,\n07,9999999999999,CF,,,\n08,EXT1,EXT2,,,\n05,1710034065,CED,,,\n";
-        let _ = app.update(Message::ClientesCsvImportado(Some(csv_clientes.to_string())));
+        // CSV importar y exportar (mensajes asíncronos + servicio directo)
+        let _ = app.update(Message::ClientesCsvImportado(Some(Ok(
+            ResumenImportacionCsv {
+                importados: 5,
+                omitidos: 1,
+            },
+        ))));
+        let _ = app.update(Message::ClientesCsvImportado(Some(Err("err csv".to_string()))));
         let _ = app.update(Message::ClientesCsvImportado(None));
-        let csv_prods = "cod,desc,precio,iva\nC1,P1,10,0\nC2,P2,10,5\nC3,P3,10,8\nC4,P4,10,15\n";
-        let _ = app.update(Message::ProductosCsvImportado(Some(csv_prods.to_string())));
+        let _ = app.update(Message::ProductosCsvImportado(Some(Ok(
+            ResumenImportacionCsv {
+                importados: 4,
+                omitidos: 0,
+            },
+        ))));
+        let _ = app.update(Message::ProductosCsvImportado(Some(Err("err csv".to_string()))));
         let _ = app.update(Message::ProductosCsvImportado(None));
         let _ = app.update(Message::CsvExportado(Ok("OK".to_string())));
         let _ = app.update(Message::CsvExportado(Err("Err".to_string())));

@@ -195,6 +195,74 @@ pub fn redondear_2(v: Decimal) -> Decimal {
     v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// Calcula la base imponible (subtotal sin impuestos) de una línea, acotada a >= 0.
+pub fn calcular_base_linea(cantidad: Decimal, precio_unitario: Decimal, descuento: Decimal) -> Decimal {
+    redondear_2((cantidad * precio_unitario) - descuento).max(Decimal::ZERO)
+}
+
+fn acumular_totales<'a>(
+    items: impl Iterator<Item = (Decimal, Decimal, TarifaIva)>,
+    capacidad: usize,
+    propina: Decimal,
+) -> TotalesFactura {
+    let mut total_sin_impuestos = Decimal::ZERO;
+    let mut total_descuento = Decimal::ZERO;
+    let mut por_tarifa: BTreeMap<&'static str, TotalImpuesto> = BTreeMap::new();
+    let mut detalles_calc = Vec::with_capacity(capacidad);
+    let cien = Decimal::from(100);
+
+    for (base, descuento_aplicado, tarifa_iva) in items {
+        let valor_iva = redondear_2(base * tarifa_iva.porcentaje() / cien);
+
+        total_sin_impuestos = redondear_2(total_sin_impuestos + base);
+        total_descuento = redondear_2(total_descuento + redondear_2(descuento_aplicado));
+
+        let cod_pct = tarifa_iva.codigo_porcentaje();
+        let entry = por_tarifa.entry(cod_pct).or_insert(TotalImpuesto {
+            tarifa_iva,
+            codigo_porcentaje: cod_pct,
+            base_imponible: Decimal::ZERO,
+            valor: Decimal::ZERO,
+        });
+        entry.base_imponible = redondear_2(entry.base_imponible + base);
+        entry.valor = redondear_2(entry.valor + valor_iva);
+
+        detalles_calc.push(DetalleCalculado {
+            precio_total_sin_impuesto: base,
+            base_imponible: base,
+            valor_iva,
+        });
+    }
+
+    let impuestos: Vec<TotalImpuesto> = por_tarifa.into_values().collect();
+    let total_iva = redondear_2(impuestos.iter().map(|i| i.valor).sum());
+    let propina = redondear_2(propina);
+    let importe_total = redondear_2(total_sin_impuestos + total_iva + propina);
+
+    TotalesFactura {
+        total_sin_impuestos,
+        total_descuento,
+        total_iva,
+        propina,
+        importe_total,
+        detalles: detalles_calc,
+        impuestos,
+    }
+}
+
+/// Calcula una vista previa de totales usando exactamente las mismas reglas de agrupación por tarifa,
+/// tolerando líneas vacías o cantidades en cero durante la edición interactiva.
+pub fn calcular_totales_preview(
+    lineas: &[(Decimal, Decimal, Decimal, TarifaIva)],
+    propina: Decimal,
+) -> TotalesFactura {
+    let iter = lineas.iter().map(|&(cant, precio, desc, tarifa)| {
+        let base = calcular_base_linea(cant.max(Decimal::ZERO), precio.max(Decimal::ZERO), desc.max(Decimal::ZERO));
+        (base, desc.max(Decimal::ZERO), tarifa)
+    });
+    acumular_totales(iter, lineas.len(), propina)
+}
+
 /// Formatea un decimal a mínimo 2 decimales y hasta 6 decimales (sin ceros sobrantes tras el 2.º decimal).
 pub fn formatear_cantidad_o_precio(v: Decimal) -> String {
     let rounded = v.round_dp_with_strategy(6, RoundingStrategy::MidpointAwayFromZero);
@@ -218,12 +286,7 @@ pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, Str
         return Err("la factura debe contener al menos un detalle".to_string());
     }
 
-    let mut total_sin_impuestos = Decimal::ZERO;
-    let mut total_descuento = Decimal::ZERO;
-    let mut por_tarifa: BTreeMap<&'static str, TotalImpuesto> = BTreeMap::new();
-    let mut detalles_calc = Vec::with_capacity(factura.detalles.len());
-    let cien = Decimal::from(100);
-
+    let mut items = Vec::with_capacity(factura.detalles.len());
     for (idx, det) in factura.detalles.iter().enumerate() {
         if det.cantidad <= Decimal::ZERO {
             return Err(format!("detalle #{}: la cantidad debe ser mayor a 0", idx + 1));
@@ -244,42 +307,14 @@ pub fn calcular_totales(factura: &FacturaBorrador) -> Result<TotalesFactura, Str
             ));
         }
 
-        let valor_iva = redondear_2(base * det.tarifa_iva.porcentaje() / cien);
-
-        total_sin_impuestos = redondear_2(total_sin_impuestos + base);
-        total_descuento = redondear_2(total_descuento + redondear_2(det.descuento));
-
-        let cod_pct = det.tarifa_iva.codigo_porcentaje();
-        let entry = por_tarifa.entry(cod_pct).or_insert(TotalImpuesto {
-            tarifa_iva: det.tarifa_iva,
-            codigo_porcentaje: cod_pct,
-            base_imponible: Decimal::ZERO,
-            valor: Decimal::ZERO,
-        });
-        entry.base_imponible = redondear_2(entry.base_imponible + base);
-        entry.valor = redondear_2(entry.valor + valor_iva);
-
-        detalles_calc.push(DetalleCalculado {
-            precio_total_sin_impuesto: base,
-            base_imponible: base,
-            valor_iva,
-        });
+        items.push((base, det.descuento, det.tarifa_iva));
     }
 
-    let impuestos: Vec<TotalImpuesto> = por_tarifa.into_values().collect();
-    let total_iva = redondear_2(impuestos.iter().map(|i| i.valor).sum());
-    let propina = redondear_2(factura.propina);
-    let importe_total = redondear_2(total_sin_impuestos + total_iva + propina);
-
-    Ok(TotalesFactura {
-        total_sin_impuestos,
-        total_descuento,
-        total_iva,
-        propina,
-        importe_total,
-        detalles: detalles_calc,
-        impuestos,
-    })
+    Ok(acumular_totales(
+        items.into_iter(),
+        factura.detalles.len(),
+        factura.propina,
+    ))
 }
 
 #[cfg(test)]
@@ -435,5 +470,17 @@ mod tests {
         assert_eq!(tot.total_sin_impuestos, Decimal::from(300));
         assert_eq!(tot.total_iva, Decimal::from(13));
         assert_eq!(tot.importe_total, Decimal::new(31425, 2));
+
+        // Preview en vivo coincide exactamente con calcular_totales
+        let preview = calcular_totales_preview(
+            &[
+                (Decimal::ONE, Decimal::from(100), Decimal::ZERO, TarifaIva::Cinco),
+                (Decimal::ONE, Decimal::from(100), Decimal::ZERO, TarifaIva::Ocho),
+                (Decimal::ONE, Decimal::from(50), Decimal::ZERO, TarifaIva::NoObjeto),
+                (Decimal::ONE, Decimal::from(50), Decimal::ZERO, TarifaIva::Exento),
+            ],
+            Decimal::new(125, 2),
+        );
+        assert_eq!(preview, tot);
     }
 }

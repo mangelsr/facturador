@@ -10,6 +10,7 @@ use printpdf::{
 };
 use rust_decimal::Decimal;
 use thiserror::Error;
+use tracing::warn;
 
 use crate::domain::{FacturaBorrador, FormaPago, TarifaIva, calcular_totales, formatear_cantidad_o_precio, redondear_2};
 use crate::storage::files::RutasApp;
@@ -324,27 +325,38 @@ pub fn generar_ride_pdf(datos: &DatosRide<'_>) -> Result<Vec<u8>, RideError> {
     let mut text_emisor_y = top_y - 8.0;
     if let Some(logo_p) = datos.logo_path
         && logo_p.exists()
-        && let Ok(img_bytes) = fs::read(logo_p)
     {
-        let mut img_warnings = Vec::new();
-        if let Ok(raw_img) = RawImage::decode_from_bytes(&img_bytes, &mut img_warnings) {
-            let w_px = raw_img.width.max(1) as f32;
-            let h_px = raw_img.height.max(1) as f32;
-            let max_w_mm = 76.0_f32;
-            let max_h_mm = 19.0_f32;
-            let scale_mm = (max_w_mm / w_px).min(max_h_mm / h_px);
-            let dpi = 25.4 / scale_mm;
-            let img_id = doc.add_image(&raw_img);
-            ops.push(Op::UseXobject {
-                id: img_id,
-                transform: XObjectTransform {
-                    translate_x: Some(Mm(16.0).into()),
-                    translate_y: Some(Mm(top_y - 22.0).into()),
-                    dpi: Some(dpi),
-                    ..Default::default()
-                },
-            });
-            text_emisor_y = top_y - 27.0;
+        match fs::read(logo_p) {
+            Ok(img_bytes) => {
+                let mut img_warnings = Vec::new();
+                match RawImage::decode_from_bytes(&img_bytes, &mut img_warnings) {
+                    Ok(raw_img) => {
+                        let w_px = raw_img.width.max(1) as f32;
+                        let h_px = raw_img.height.max(1) as f32;
+                        let max_w_mm = 76.0_f32;
+                        let max_h_mm = 19.0_f32;
+                        let scale_mm = (max_w_mm / w_px).min(max_h_mm / h_px);
+                        let dpi = 25.4 / scale_mm;
+                        let img_id = doc.add_image(&raw_img);
+                        ops.push(Op::UseXobject {
+                            id: img_id,
+                            transform: XObjectTransform {
+                                translate_x: Some(Mm(16.0).into()),
+                                translate_y: Some(Mm(top_y - 22.0).into()),
+                                dpi: Some(dpi),
+                                ..Default::default()
+                            },
+                        });
+                        text_emisor_y = top_y - 27.0;
+                    }
+                    Err(e) => {
+                        warn!(path = %logo_p.display(), error = ?e, "No se pudo decodificar la imagen del logo para RIDE");
+                    }
+                }
+            }
+            Err(e) => {
+                warn!(path = %logo_p.display(), error = %e, "No se pudo leer el archivo de logo para RIDE");
+            }
         }
     }
 
@@ -725,6 +737,9 @@ pub fn generar_ride_pdf(datos: &DatosRide<'_>) -> Result<Vec<u8>, RideError> {
     let pdf_bytes = doc
         .with_pages(pages)
         .save(&PdfSaveOptions::default(), &mut warnings);
+    if !warnings.is_empty() {
+        warn!(count = warnings.len(), "Advertencias de printpdf al generar RIDE");
+    }
 
     Ok(pdf_bytes)
 }
