@@ -243,7 +243,7 @@ fn parse_mensajes(doc: &Document, scope: NodeId) -> Vec<MensajeSri> {
         if doc
             .parent(node)
             .and_then(|p| doc.element(p))
-            .is_some_and(|el| el.name == "mensaje")
+            .is_some_and(|el| el.name().local_name() == "mensaje")
         {
             continue;
         }
@@ -256,7 +256,7 @@ fn parse_mensajes(doc: &Document, scope: NodeId) -> Vec<MensajeSri> {
         // Buscar el texto del hijo <mensaje> directo si existe.
         let texto_mensaje = doc
             .children(node)
-            .find(|&c| doc.element(c).is_some_and(|el| el.name == "mensaje"))
+            .find(|&c| doc.element(c).is_some_and(|el| el.name().local_name() == "mensaje"))
             .and_then(|c| doc.text_content(c))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
