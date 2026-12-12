@@ -1,0 +1,431 @@
+//! Vista CRUD de catálogos de Clientes y Productos/Servicios con CSV.
+
+use std::str::FromStr;
+
+use iced::widget::{
+    button, column, container, pick_list, row, rule, scrollable, space, text, text_input,
+};
+use iced::{Alignment, Element, Length};
+use rust_decimal::Decimal;
+
+use crate::domain::identificacion::validar_identificacion;
+use crate::domain::{TarifaIva, TipoIdentificacion};
+use crate::storage::models::{Cliente, Producto};
+use crate::ui::theme::{OpcionTarifaIva, OpcionTipoId, card_style, color_error, soft_panel_style};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubTabCatalogo {
+    Clientes,
+    Productos,
+}
+
+#[derive(Debug, Clone)]
+pub enum CatalogosMessage {
+    CambiarSubTab(SubTabCatalogo),
+    BuscarClientesChanged(String),
+    ClienteTipoChanged(OpcionTipoId),
+    ClienteIdentChanged(String),
+    ClienteRazonChanged(String),
+    ClienteDirChanged(String),
+    ClienteTelChanged(String),
+    ClienteCorreoChanged(String),
+    GuardarCliente,
+    EditarCliente(usize),
+    EliminarCliente(i64),
+    LimpiarFormCliente,
+    ExportarClientesCsv,
+    ImportarClientesCsv,
+    BuscarProductosChanged(String),
+    ProdCodigoChanged(String),
+    ProdAuxChanged(String),
+    ProdDescChanged(String),
+    ProdPrecioChanged(String),
+    ProdTarifaChanged(OpcionTarifaIva),
+    GuardarProducto,
+    EditarProducto(usize),
+    EliminarProducto(i64),
+    LimpiarFormProducto,
+    ExportarProductosCsv,
+    ImportarProductosCsv,
+}
+
+pub struct CatalogosState {
+    pub sub_tab: SubTabCatalogo,
+    pub clientes: Vec<Cliente>,
+    pub filtro_clientes: String,
+    pub cli_tipo: TipoIdentificacion,
+    pub cli_ident: String,
+    pub cli_razon: String,
+    pub cli_dir: String,
+    pub cli_tel: String,
+    pub cli_correo: String,
+    pub productos: Vec<Producto>,
+    pub filtro_productos: String,
+    pub prod_codigo: String,
+    pub prod_aux: String,
+    pub prod_desc: String,
+    pub prod_precio: String,
+    pub prod_tarifa: TarifaIva,
+    pub error_form: Option<String>,
+}
+
+impl Default for CatalogosState {
+    fn default() -> Self {
+        Self {
+            sub_tab: SubTabCatalogo::Clientes,
+            clientes: Vec::new(),
+            filtro_clientes: String::new(),
+            cli_tipo: TipoIdentificacion::Cedula,
+            cli_ident: String::new(),
+            cli_razon: String::new(),
+            cli_dir: String::new(),
+            cli_tel: String::new(),
+            cli_correo: String::new(),
+            productos: Vec::new(),
+            filtro_productos: String::new(),
+            prod_codigo: String::new(),
+            prod_aux: String::new(),
+            prod_desc: String::new(),
+            prod_precio: "0.00".to_string(),
+            prod_tarifa: TarifaIva::Quince,
+            error_form: None,
+        }
+    }
+}
+
+impl CatalogosState {
+    pub fn construir_cliente(&self) -> Result<Cliente, String> {
+        validar_identificacion(self.cli_tipo, &self.cli_ident)
+            .map_err(|e| format!("Identificación inválida: {e}"))?;
+        if self.cli_razon.trim().is_empty() {
+            return Err("La razón social no puede estar vacía.".to_string());
+        }
+        Ok(Cliente {
+            id: None,
+            tipo_identificacion: self.cli_tipo,
+            identificacion: self.cli_ident.trim().to_string(),
+            razon_social: self.cli_razon.trim().to_string(),
+            direccion: opt_str(&self.cli_dir),
+            telefono: opt_str(&self.cli_tel),
+            correo: opt_str(&self.cli_correo),
+        })
+    }
+
+    pub fn construir_producto(&self) -> Result<Producto, String> {
+        if self.prod_codigo.trim().is_empty() {
+            return Err("El código principal es obligatorio.".to_string());
+        }
+        if self.prod_desc.trim().is_empty() {
+            return Err("La descripción es obligatoria.".to_string());
+        }
+        let precio = Decimal::from_str(self.prod_precio.trim())
+            .map_err(|_| "Precio unitario inválido.".to_string())?;
+        if precio < Decimal::ZERO {
+            return Err("El precio no puede ser negativo.".to_string());
+        }
+        Ok(Producto {
+            id: None,
+            codigo_principal: self.prod_codigo.trim().to_string(),
+            codigo_auxiliar: opt_str(&self.prod_aux),
+            descripcion: self.prod_desc.trim().to_string(),
+            precio_unitario: precio,
+            tarifa_iva: self.prod_tarifa,
+            activo: true,
+        })
+    }
+
+    pub fn limpiar_cliente(&mut self) {
+        self.cli_ident.clear();
+        self.cli_razon.clear();
+        self.cli_dir.clear();
+        self.cli_tel.clear();
+        self.cli_correo.clear();
+    }
+
+    pub fn limpiar_producto(&mut self) {
+        self.prod_codigo.clear();
+        self.prod_aux.clear();
+        self.prod_desc.clear();
+        self.prod_precio = "0.00".to_string();
+        self.prod_tarifa = TarifaIva::Quince;
+    }
+}
+
+fn opt_str(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+pub fn update_catalogos_local(state: &mut CatalogosState, msg: CatalogosMessage) {
+    state.error_form = None;
+    match msg {
+        CatalogosMessage::CambiarSubTab(t) => state.sub_tab = t,
+        CatalogosMessage::BuscarClientesChanged(v) => state.filtro_clientes = v,
+        CatalogosMessage::ClienteTipoChanged(t) => state.cli_tipo = t.0,
+        CatalogosMessage::ClienteIdentChanged(v) => state.cli_ident = v,
+        CatalogosMessage::ClienteRazonChanged(v) => state.cli_razon = v,
+        CatalogosMessage::ClienteDirChanged(v) => state.cli_dir = v,
+        CatalogosMessage::ClienteTelChanged(v) => state.cli_tel = v,
+        CatalogosMessage::ClienteCorreoChanged(v) => state.cli_correo = v,
+        CatalogosMessage::EditarCliente(idx) => {
+            if let Some(c) = state.clientes.get(idx) {
+                state.cli_tipo = c.tipo_identificacion;
+                state.cli_ident = c.identificacion.clone();
+                state.cli_razon = c.razon_social.clone();
+                state.cli_dir = c.direccion.clone().unwrap_or_default();
+                state.cli_tel = c.telefono.clone().unwrap_or_default();
+                state.cli_correo = c.correo.clone().unwrap_or_default();
+            }
+        }
+        CatalogosMessage::LimpiarFormCliente => state.limpiar_cliente(),
+        CatalogosMessage::BuscarProductosChanged(v) => state.filtro_productos = v,
+        CatalogosMessage::ProdCodigoChanged(v) => state.prod_codigo = v,
+        CatalogosMessage::ProdAuxChanged(v) => state.prod_aux = v,
+        CatalogosMessage::ProdDescChanged(v) => state.prod_desc = v,
+        CatalogosMessage::ProdPrecioChanged(v) => state.prod_precio = v,
+        CatalogosMessage::ProdTarifaChanged(t) => state.prod_tarifa = t.0,
+        CatalogosMessage::EditarProducto(idx) => {
+            if let Some(p) = state.productos.get(idx) {
+                state.prod_codigo = p.codigo_principal.clone();
+                state.prod_aux = p.codigo_auxiliar.clone().unwrap_or_default();
+                state.prod_desc = p.descripcion.clone();
+                state.prod_precio = p.precio_unitario.normalize().to_string();
+                state.prod_tarifa = p.tarifa_iva;
+            }
+        }
+        CatalogosMessage::LimpiarFormProducto => state.limpiar_producto(),
+        CatalogosMessage::GuardarCliente
+        | CatalogosMessage::EliminarCliente(_)
+        | CatalogosMessage::ExportarClientesCsv
+        | CatalogosMessage::ImportarClientesCsv
+        | CatalogosMessage::GuardarProducto
+        | CatalogosMessage::EliminarProducto(_)
+        | CatalogosMessage::ExportarProductosCsv
+        | CatalogosMessage::ImportarProductosCsv => {}
+    }
+}
+
+pub fn view_catalogos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
+    let tabs = row![
+        tab_btn("Clientes", SubTabCatalogo::Clientes, state.sub_tab),
+        tab_btn("Productos y Servicios", SubTabCatalogo::Productos, state.sub_tab),
+    ]
+    .spacing(10);
+
+    let contenido = match state.sub_tab {
+        SubTabCatalogo::Clientes => view_clientes(state),
+        SubTabCatalogo::Productos => view_productos(state),
+    };
+
+    let mut root = column![tabs, contenido].spacing(12).height(Length::Fill);
+    if let Some(err) = &state.error_form {
+        root = root.push(text(err).size(13).color(color_error()));
+    }
+    root.into()
+}
+
+fn tab_btn<'a>(label: &'a str, target: SubTabCatalogo, actual: SubTabCatalogo) -> Element<'a, CatalogosMessage> {
+    let b = button(text(label).size(14));
+    if target == actual {
+        b.style(button::primary)
+    } else {
+        b.style(button::secondary)
+    }
+    .on_press(CatalogosMessage::CambiarSubTab(target))
+    .into()
+}
+
+fn view_clientes<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
+    let form = container(
+        column![
+            text("Agregar / Actualizar Cliente").size(15),
+            row![
+                pick_list(
+                    OpcionTipoId::TODAS,
+                    Some(OpcionTipoId(state.cli_tipo)),
+                    CatalogosMessage::ClienteTipoChanged,
+                )
+                .width(Length::Fixed(190.0)),
+                text_input("Identificación", &state.cli_ident)
+                    .on_input(CatalogosMessage::ClienteIdentChanged)
+                    .width(Length::Fixed(160.0)),
+                text_input("Razón social / Nombres", &state.cli_razon)
+                    .on_input(CatalogosMessage::ClienteRazonChanged)
+                    .width(Length::Fill),
+            ]
+            .spacing(8),
+            row![
+                text_input("Dirección", &state.cli_dir)
+                    .on_input(CatalogosMessage::ClienteDirChanged)
+                    .width(Length::Fill),
+                text_input("Teléfono", &state.cli_tel)
+                    .on_input(CatalogosMessage::ClienteTelChanged)
+                    .width(Length::Fixed(140.0)),
+                text_input("Correo electrónico", &state.cli_correo)
+                    .on_input(CatalogosMessage::ClienteCorreoChanged)
+                    .width(Length::Fill),
+            ]
+            .spacing(8),
+            row![
+                button(text("Guardar Cliente").size(13))
+                    .style(button::primary)
+                    .on_press(CatalogosMessage::GuardarCliente),
+                button(text("Limpiar").size(13))
+                    .style(button::secondary)
+                    .on_press(CatalogosMessage::LimpiarFormCliente),
+                space::horizontal(),
+                button(text("Importar CSV").size(12))
+                    .style(button::secondary)
+                    .on_press(CatalogosMessage::ImportarClientesCsv),
+                button(text("Exportar CSV").size(12))
+                    .style(button::secondary)
+                    .on_press(CatalogosMessage::ExportarClientesCsv),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
+    )
+    .padding(14)
+    .style(soft_panel_style)
+    .width(Length::Fill);
+
+    let filtro = state.filtro_clientes.trim().to_lowercase();
+    let mut filas = column![].spacing(6);
+    for (idx, c) in state.clientes.iter().enumerate() {
+        if !filtro.is_empty()
+            && !c.identificacion.to_lowercase().contains(&filtro)
+            && !c.razon_social.to_lowercase().contains(&filtro)
+        {
+            continue;
+        }
+        let id = c.id.unwrap_or_default();
+        filas = filas.push(
+            container(
+                row![
+                    text(c.identificacion.as_str()).size(13).width(Length::Fixed(130.0)),
+                    text(c.razon_social.as_str()).size(13).width(Length::Fill),
+                    text(c.correo.as_deref().unwrap_or("-")).size(12).width(Length::Fixed(210.0)),
+                    button(text("Editar").size(12))
+                        .style(button::secondary)
+                        .on_press(CatalogosMessage::EditarCliente(idx)),
+                    button(text("Eliminar").size(12))
+                        .style(button::danger)
+                        .on_press(CatalogosMessage::EliminarCliente(id)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(8)
+            .style(card_style),
+        );
+    }
+
+    column![
+        form,
+        text_input("Filtrar clientes por identificación o nombre...", &state.filtro_clientes)
+            .on_input(CatalogosMessage::BuscarClientesChanged),
+        rule::horizontal(1),
+        scrollable(filas).height(Length::Fill),
+    ]
+    .spacing(10)
+    .height(Length::Fill)
+    .into()
+}
+
+fn view_productos<'a>(state: &'a CatalogosState) -> Element<'a, CatalogosMessage> {
+    let form = container(
+        column![
+            text("Agregar / Actualizar Producto o Servicio").size(15),
+            row![
+                text_input("Código principal", &state.prod_codigo)
+                    .on_input(CatalogosMessage::ProdCodigoChanged)
+                    .width(Length::Fixed(140.0)),
+                text_input("Cód. auxiliar (opc.)", &state.prod_aux)
+                    .on_input(CatalogosMessage::ProdAuxChanged)
+                    .width(Length::Fixed(140.0)),
+                text_input("Descripción", &state.prod_desc)
+                    .on_input(CatalogosMessage::ProdDescChanged)
+                    .width(Length::Fill),
+                text_input("Precio unit.", &state.prod_precio)
+                    .on_input(CatalogosMessage::ProdPrecioChanged)
+                    .width(Length::Fixed(100.0)),
+                pick_list(
+                    OpcionTarifaIva::TODAS,
+                    Some(OpcionTarifaIva(state.prod_tarifa)),
+                    CatalogosMessage::ProdTarifaChanged,
+                )
+                .width(Length::Fixed(120.0)),
+            ]
+            .spacing(8),
+            row![
+                button(text("Guardar Producto").size(13))
+                    .style(button::primary)
+                    .on_press(CatalogosMessage::GuardarProducto),
+                button(text("Limpiar").size(13))
+                    .style(button::secondary)
+                    .on_press(CatalogosMessage::LimpiarFormProducto),
+                space::horizontal(),
+                button(text("Importar CSV").size(12))
+                    .style(button::secondary)
+                    .on_press(CatalogosMessage::ImportarProductosCsv),
+                button(text("Exportar CSV").size(12))
+                    .style(button::secondary)
+                    .on_press(CatalogosMessage::ExportarProductosCsv),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
+    )
+    .padding(14)
+    .style(soft_panel_style)
+    .width(Length::Fill);
+
+    let filtro = state.filtro_productos.trim().to_lowercase();
+    let mut filas = column![].spacing(6);
+    for (idx, p) in state.productos.iter().enumerate() {
+        if !filtro.is_empty()
+            && !p.codigo_principal.to_lowercase().contains(&filtro)
+            && !p.descripcion.to_lowercase().contains(&filtro)
+        {
+            continue;
+        }
+        let id = p.id.unwrap_or_default();
+        filas = filas.push(
+            container(
+                row![
+                    text(p.codigo_principal.as_str()).size(13).width(Length::Fixed(110.0)),
+                    text(p.descripcion.as_str()).size(13).width(Length::Fill),
+                    text(format!("${}", p.precio_unitario)).size(13).width(Length::Fixed(90.0)),
+                    text(OpcionTarifaIva(p.tarifa_iva).to_string())
+                        .size(12)
+                        .width(Length::Fixed(90.0)),
+                    button(text("Editar").size(12))
+                        .style(button::secondary)
+                        .on_press(CatalogosMessage::EditarProducto(idx)),
+                    button(text("Eliminar").size(12))
+                        .style(button::danger)
+                        .on_press(CatalogosMessage::EliminarProducto(id)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(8)
+            .style(card_style),
+        );
+    }
+
+    column![
+        form,
+        text_input("Filtrar productos por código o descripción...", &state.filtro_productos)
+            .on_input(CatalogosMessage::BuscarProductosChanged),
+        rule::horizontal(1),
+        scrollable(filas).height(Length::Fill),
+    ]
+    .spacing(10)
+    .height(Length::Fill)
+    .into()
+}

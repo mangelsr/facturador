@@ -1,0 +1,749 @@
+//! Coordinador raíz de la interfaz gráfica Iced.
+
+pub mod catalogos;
+pub mod config;
+pub mod emitir;
+pub mod historial;
+pub mod theme;
+
+use std::sync::Arc;
+
+use iced::keyboard::{self, Key};
+use iced::widget::{button, column, container, row, space, text};
+use iced::{Alignment, Element, Length, Subscription, Task};
+use rust_decimal::Decimal;
+
+use crate::app_service::{
+    ResultadoFlujoEmision, cargar_detalles_para_duplicar, emitir_factura_completa,
+    generar_ride_desde_registro, inspeccionar_p12, reconsultar_autorizacion_factura,
+    reenviar_factura_email,
+};
+use crate::domain::{Ambiente, TarifaIva, TipoIdentificacion};
+use crate::email::probar_conexion_smtp;
+use crate::ride::abrir_pdf_en_visor;
+use crate::storage::SqliteStorage;
+use crate::storage::models::{Cliente, FiltroFacturas, Producto};
+use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD, SECRETO_SMTP_PASSWORD};
+use crate::ui::catalogos::{CatalogosMessage, CatalogosState, update_catalogos_local, view_catalogos};
+use crate::ui::config::{ConfigMessage, ConfigState, update_config_local, view_config};
+use crate::ui::emitir::{EmitirMessage, EmitirState, update_emitir, view_emitir};
+use crate::ui::historial::{HistorialMessage, HistorialState, view_historial};
+use crate::ui::theme::{banner_ambiente_style, header_bar_style};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vista {
+    Emitir,
+    Historial,
+    Catalogos,
+    Configuracion,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    CambiarVista(Vista),
+    Emitir(EmitirMessage),
+    Historial(HistorialMessage),
+    Catalogos(CatalogosMessage),
+    Config(ConfigMessage),
+    EmisionTerminada(Result<ResultadoFlujoEmision, String>),
+    ReconsultaTerminada(Result<ResultadoFlujoEmision, String>),
+    ReenvioTerminado(Result<(), String>),
+    PruebaSmtpTerminada(Result<bool, String>),
+    ClientesCsvImportado(Option<String>),
+    ProductosCsvImportado(Option<String>),
+    CsvExportado(Result<String, String>),
+    AtajoTeclado(keyboard::Event),
+    NoOp,
+}
+
+pub struct FacturadorApp {
+    db: Arc<SqliteStorage>,
+    secretos: Arc<AlmacenSecretos>,
+    vista_actual: Vista,
+    ambiente_activo: Ambiente,
+    estado_global: String,
+    emitir: EmitirState,
+    historial: HistorialState,
+    catalogos: CatalogosState,
+    config: ConfigState,
+}
+
+impl FacturadorApp {
+    pub fn new() -> (Self, Task<Message>) {
+        let db = Arc::new(SqliteStorage::abrir_sistema().expect("no se pudo abrir SQLite local"));
+        let secretos = Arc::new(AlmacenSecretos::nuevo());
+
+        let clientes = db.buscar_clientes("").unwrap_or_default();
+        let productos = db.buscar_productos("").unwrap_or_default();
+        let facturas = db
+            .buscar_facturas(&FiltroFacturas {
+                limite: Some(150),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+
+        let mut config = ConfigState::default();
+        let mut ambiente_activo = Ambiente::Pruebas;
+        if let Ok(Some(emisor)) = db.obtener_emisor() {
+            ambiente_activo = emisor.ambiente;
+            config.cargar_emisor(&emisor);
+        }
+        if let Ok(puntos) = db.listar_puntos_emision()
+            && let Some(p) = puntos.first()
+        {
+            config.establecimiento = p.establecimiento.clone();
+            config.punto_emision = p.punto_emision.clone();
+            config.siguiente_secuencial = p.siguiente_secuencial.to_string();
+        }
+        if let Ok(Some(smtp)) = db.obtener_smtp() {
+            config.cargar_smtp(&smtp);
+        }
+        if let Ok(Some(pass)) = secretos.obtener(SECRETO_P12_PASSWORD) {
+            config.p12_password = pass.clone();
+            if !config.p12_path.is_empty()
+                && let Ok(info) = inspeccionar_p12(&config.p12_path, &pass)
+            {
+                config.info_certificado = Some(info);
+            }
+        }
+        if let Ok(Some(pass)) = secretos.obtener(SECRETO_SMTP_PASSWORD) {
+            config.smtp_password = pass;
+        }
+
+        let mut emitir = EmitirState::nuevo(&clientes, &productos);
+        emitir.establecimiento = config.establecimiento.clone();
+        emitir.punto_emision = config.punto_emision.clone();
+
+        let vista_inicial = if db.obtener_emisor().ok().flatten().is_none() {
+            Vista::Configuracion
+        } else {
+            Vista::Emitir
+        };
+
+        let mut catalogos = CatalogosState::default();
+        catalogos.clientes = clientes;
+        catalogos.productos = productos;
+
+        let mut historial = HistorialState::default();
+        historial.facturas = facturas;
+
+        let estado_global = if vista_inicial == Vista::Configuracion {
+            "Configura los datos de tu RUC y certificado .p12 para comenzar a emitir.".to_string()
+        } else {
+            format!("Listo. Base SQLite en {}", db.rutas.db_path().display())
+        };
+
+        (
+            Self {
+                db,
+                secretos,
+                vista_actual: vista_inicial,
+                ambiente_activo,
+                estado_global,
+                emitir,
+                historial,
+                catalogos,
+                config,
+            },
+            Task::none(),
+        )
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        keyboard::listen().map(Message::AtajoTeclado)
+    }
+
+    fn recargar_catalogos(&mut self) {
+        let clientes = self.db.buscar_clientes("").unwrap_or_default();
+        let productos = self.db.buscar_productos("").unwrap_or_default();
+        self.emitir.recargar_combos(&clientes, &productos);
+        self.catalogos.clientes = clientes;
+        self.catalogos.productos = productos;
+    }
+
+    fn recargar_historial(&mut self) {
+        self.historial.facturas = self
+            .db
+            .buscar_facturas(&FiltroFacturas {
+                texto: Some(self.historial.filtro_texto.clone()),
+                estado: self.historial.filtro_estado.to_estado(),
+                limite: Some(150),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::CambiarVista(v) => {
+                self.vista_actual = v;
+                if v == Vista::Historial {
+                    self.recargar_historial();
+                } else if v == Vista::Catalogos {
+                    self.recargar_catalogos();
+                }
+                Task::none()
+            }
+            Message::AtajoTeclado(ev) => {
+                if let keyboard::Event::KeyPressed {
+                    key: Key::Named(keyboard::key::Named::Enter),
+                    modifiers,
+                    ..
+                } = ev
+                    && modifiers.command()
+                    && self.vista_actual == Vista::Emitir
+                    && !self.emitir.emitiendo
+                {
+                    return self.update(Message::Emitir(EmitirMessage::EmitirFactura));
+                }
+                Task::none()
+            }
+            Message::Emitir(msg) => self.handle_emitir(msg),
+            Message::Historial(msg) => self.handle_historial(msg),
+            Message::Catalogos(msg) => self.handle_catalogos(msg),
+            Message::Config(msg) => self.handle_config(msg),
+            Message::EmisionTerminada(res) => {
+                self.emitir.emitiendo = false;
+                match res {
+                    Ok(r) => {
+                        self.estado_global =
+                            format!("Factura {} -> {}", r.numero_factura, r.estado.as_str());
+                        self.emitir.ultimo_resultado = Some(r);
+                        self.recargar_catalogos();
+                        self.recargar_historial();
+                    }
+                    Err(e) => {
+                        self.emitir.error_validacion = Some(e.clone());
+                        self.estado_global = format!("Error al emitir: {e}");
+                    }
+                }
+                Task::none()
+            }
+            Message::ReconsultaTerminada(res) => {
+                self.historial.clave_ocupada = None;
+                match res {
+                    Ok(r) => {
+                        self.estado_global =
+                            format!("Reconsulta {}: {}", r.numero_factura, r.estado.as_str());
+                        self.recargar_historial();
+                    }
+                    Err(e) => {
+                        self.estado_global = format!("Error al reconsultar: {e}");
+                    }
+                }
+                Task::none()
+            }
+            Message::ReenvioTerminado(res) => {
+                self.historial.clave_ocupada = None;
+                match res {
+                    Ok(()) => {
+                        self.estado_global = "Correo reenviado correctamente.".to_string();
+                        self.recargar_historial();
+                    }
+                    Err(e) => {
+                        self.estado_global = format!("Error al reenviar correo: {e}");
+                    }
+                }
+                Task::none()
+            }
+            Message::PruebaSmtpTerminada(res) => {
+                self.config.probando_smtp = false;
+                match res {
+                    Ok(true) => {
+                        self.config.mensaje_ok =
+                            Some("Conexión SMTP verificada correctamente.".to_string());
+                    }
+                    Ok(false) => {
+                        self.config.mensaje_error =
+                            Some("El servidor SMTP rechazó la prueba de conexión.".to_string());
+                    }
+                    Err(e) => {
+                        self.config.mensaje_error = Some(format!("Error SMTP: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::ClientesCsvImportado(Some(contenido)) => {
+                let mut count = 0usize;
+                for linea in contenido.lines().skip(1) {
+                    let cols: Vec<&str> = linea.split(',').collect();
+                    if cols.len() >= 3 {
+                        let tipo = match cols[0].trim() {
+                            "04" => TipoIdentificacion::Ruc,
+                            "06" => TipoIdentificacion::Pasaporte,
+                            "07" => TipoIdentificacion::ConsumidorFinal,
+                            "08" => TipoIdentificacion::IdentificacionExterior,
+                            _ => TipoIdentificacion::Cedula,
+                        };
+                        let cli = Cliente {
+                            id: None,
+                            tipo_identificacion: tipo,
+                            identificacion: cols[1].trim().to_string(),
+                            razon_social: cols[2].trim().to_string(),
+                            direccion: cols.get(3).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                            telefono: cols.get(4).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                            correo: cols.get(5).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                        };
+                        if self.db.guardar_cliente(&cli).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+                self.recargar_catalogos();
+                self.estado_global = format!("Clientes importados desde CSV: {count}");
+                Task::none()
+            }
+            Message::ProductosCsvImportado(Some(contenido)) => {
+                let mut count = 0usize;
+                for linea in contenido.lines().skip(1) {
+                    let cols: Vec<&str> = linea.split(',').collect();
+                    if cols.len() >= 4 {
+                        let precio = cols[2].trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
+                        let tarifa = match cols[3].trim() {
+                            "0" => TarifaIva::Cero,
+                            "5" => TarifaIva::Cinco,
+                            "8" => TarifaIva::Ocho,
+                            _ => TarifaIva::Quince,
+                        };
+                        let prod = Producto {
+                            id: None,
+                            codigo_principal: cols[0].trim().to_string(),
+                            codigo_auxiliar: None,
+                            descripcion: cols[1].trim().to_string(),
+                            precio_unitario: precio,
+                            tarifa_iva: tarifa,
+                            activo: true,
+                        };
+                        if self.db.guardar_producto(&prod).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+                self.recargar_catalogos();
+                self.estado_global = format!("Productos importados desde CSV: {count}");
+                Task::none()
+            }
+            Message::CsvExportado(res) => {
+                match res {
+                    Ok(msg) => self.estado_global = msg,
+                    Err(e) => self.estado_global = format!("Error exportando CSV: {e}"),
+                }
+                Task::none()
+            }
+            Message::ClientesCsvImportado(None)
+            | Message::ProductosCsvImportado(None)
+            | Message::NoOp => Task::none(),
+        }
+    }
+
+    fn handle_emitir(&mut self, msg: EmitirMessage) -> Task<Message> {
+        match msg {
+            EmitirMessage::EmitirFactura => match self.emitir.construir_solicitud() {
+                Ok(solicitud) => {
+                    self.emitir.emitiendo = true;
+                    self.emitir.error_validacion = None;
+                    self.estado_global = "Firmando comprobante y comunicando con SRI...".to_string();
+                    let db = Arc::clone(&self.db);
+                    let secretos = Arc::clone(&self.secretos);
+                    Task::perform(
+                        emitir_factura_completa(db, secretos, solicitud),
+                        Message::EmisionTerminada,
+                    )
+                }
+                Err(err) => {
+                    self.emitir.error_validacion = Some(err);
+                    Task::none()
+                }
+            },
+            EmitirMessage::AbrirRideResultado(path) => {
+                if let Err(e) = abrir_pdf_en_visor(std::path::Path::new(&path)) {
+                    self.estado_global = format!("No se pudo abrir el PDF: {e}");
+                }
+                Task::none()
+            }
+            EmitirMessage::CopiarClaveResultado(clave) => {
+                self.estado_global = "Clave de acceso copiada al portapapeles.".to_string();
+                iced::clipboard::write(clave)
+            }
+            otro => {
+                update_emitir(&mut self.emitir, otro);
+                Task::none()
+            }
+        }
+    }
+
+    fn handle_historial(&mut self, msg: HistorialMessage) -> Task<Message> {
+        match msg {
+            HistorialMessage::FiltroTextoChanged(v) => {
+                self.historial.filtro_texto = v;
+                self.recargar_historial();
+                Task::none()
+            }
+            HistorialMessage::FiltroEstadoChanged(est) => {
+                self.historial.filtro_estado = est;
+                self.recargar_historial();
+                Task::none()
+            }
+            HistorialMessage::Refrescar => {
+                self.recargar_historial();
+                self.estado_global = "Historial actualizado.".to_string();
+                Task::none()
+            }
+            HistorialMessage::AbrirRide(clave) => {
+                match generar_ride_desde_registro(&self.db, &clave) {
+                    Ok(path) => {
+                        if let Err(e) = abrir_pdf_en_visor(&path) {
+                            self.estado_global = format!("Error al abrir PDF: {e}");
+                        }
+                    }
+                    Err(e) => self.estado_global = format!("No se pudo generar RIDE: {e}"),
+                }
+                Task::none()
+            }
+            HistorialMessage::CopiarClave(clave) => {
+                self.estado_global = "Clave de acceso copiada al portapapeles.".to_string();
+                iced::clipboard::write(clave)
+            }
+            HistorialMessage::ReconsultarSri(clave) => {
+                self.historial.clave_ocupada = Some(clave.clone());
+                self.estado_global = "Consultando autorización en SRI...".to_string();
+                let db = Arc::clone(&self.db);
+                Task::perform(
+                    reconsultar_autorizacion_factura(db, clave),
+                    Message::ReconsultaTerminada,
+                )
+            }
+            HistorialMessage::DuplicarFactura(clave) => {
+                match cargar_detalles_para_duplicar(&self.db, &clave) {
+                    Ok((reg, detalles, dir, correo)) => {
+                        self.emitir.cargar_desde_duplicado(&reg, detalles, dir, correo);
+                        self.vista_actual = Vista::Emitir;
+                        self.estado_global =
+                            format!("Factura {}-{}-{} duplicada como borrador.", reg.establecimiento, reg.punto_emision, reg.secuencial);
+                    }
+                    Err(e) => self.estado_global = format!("Error al duplicar: {e}"),
+                }
+                Task::none()
+            }
+            HistorialMessage::ReenviarCorreo(clave) => {
+                self.historial.clave_ocupada = Some(clave.clone());
+                self.estado_global = "Enviando correo SMTP al cliente...".to_string();
+                let db = Arc::clone(&self.db);
+                let secretos = Arc::clone(&self.secretos);
+                Task::perform(
+                    reenviar_factura_email(db, secretos, clave, None),
+                    Message::ReenvioTerminado,
+                )
+            }
+        }
+    }
+
+    fn handle_catalogos(&mut self, msg: CatalogosMessage) -> Task<Message> {
+        match msg {
+            CatalogosMessage::GuardarCliente => match self.catalogos.construir_cliente() {
+                Ok(c) => match self.db.guardar_cliente(&c) {
+                    Ok(_) => {
+                        self.catalogos.limpiar_cliente();
+                        self.recargar_catalogos();
+                        self.estado_global = "Cliente guardado en SQLite.".to_string();
+                    }
+                    Err(e) => self.catalogos.error_form = Some(e.to_string()),
+                },
+                Err(e) => self.catalogos.error_form = Some(e),
+            },
+            CatalogosMessage::EliminarCliente(id) => {
+                if let Err(e) = self.db.eliminar_cliente(id) {
+                    self.catalogos.error_form = Some(e.to_string());
+                } else {
+                    self.recargar_catalogos();
+                    self.estado_global = "Cliente eliminado.".to_string();
+                }
+            }
+            CatalogosMessage::GuardarProducto => match self.catalogos.construir_producto() {
+                Ok(p) => match self.db.guardar_producto(&p) {
+                    Ok(_) => {
+                        self.catalogos.limpiar_producto();
+                        self.recargar_catalogos();
+                        self.estado_global = "Producto guardado en SQLite.".to_string();
+                    }
+                    Err(e) => self.catalogos.error_form = Some(e.to_string()),
+                },
+                Err(e) => self.catalogos.error_form = Some(e),
+            },
+            CatalogosMessage::EliminarProducto(id) => {
+                if let Err(e) = self.db.eliminar_producto(id) {
+                    self.catalogos.error_form = Some(e.to_string());
+                } else {
+                    self.recargar_catalogos();
+                    self.estado_global = "Producto eliminado.".to_string();
+                }
+            }
+            CatalogosMessage::ExportarClientesCsv => {
+                let mut csv = String::from("tipo_id,identificacion,razon_social,direccion,telefono,correo\n");
+                for c in &self.catalogos.clientes {
+                    csv.push_str(&format!(
+                        "{},{},{},{},{},{}\n",
+                        c.tipo_identificacion.codigo(),
+                        c.identificacion,
+                        c.razon_social.replace(',', " "),
+                        c.direccion.as_deref().unwrap_or("").replace(',', " "),
+                        c.telefono.as_deref().unwrap_or(""),
+                        c.correo.as_deref().unwrap_or("")
+                    ));
+                }
+                return Task::perform(
+                    async move {
+                        let file = rfd::AsyncFileDialog::new()
+                            .set_file_name("clientes.csv")
+                            .add_filter("CSV", &["csv"])
+                            .save_file()
+                            .await;
+                        match file {
+                            Some(f) => f
+                                .write(csv.as_bytes())
+                                .await
+                                .map(|_| "Clientes exportados a CSV.".to_string())
+                                .map_err(|e| e.to_string()),
+                            None => Ok("Exportación cancelada.".to_string()),
+                        }
+                    },
+                    Message::CsvExportado,
+                );
+            }
+            CatalogosMessage::ImportarClientesCsv => {
+                return Task::perform(
+                    async {
+                        let file = rfd::AsyncFileDialog::new()
+                            .add_filter("CSV", &["csv"])
+                            .pick_file()
+                            .await?;
+                        std::fs::read_to_string(file.path()).ok()
+                    },
+                    Message::ClientesCsvImportado,
+                );
+            }
+            CatalogosMessage::ExportarProductosCsv => {
+                let mut csv = String::from("codigo_principal,descripcion,precio_unitario,tarifa_iva\n");
+                for p in &self.catalogos.productos {
+                    csv.push_str(&format!(
+                        "{},{},{},{}\n",
+                        p.codigo_principal,
+                        p.descripcion.replace(',', " "),
+                        p.precio_unitario,
+                        p.tarifa_iva.porcentaje()
+                    ));
+                }
+                return Task::perform(
+                    async move {
+                        let file = rfd::AsyncFileDialog::new()
+                            .set_file_name("productos.csv")
+                            .add_filter("CSV", &["csv"])
+                            .save_file()
+                            .await;
+                        match file {
+                            Some(f) => f
+                                .write(csv.as_bytes())
+                                .await
+                                .map(|_| "Productos exportados a CSV.".to_string())
+                                .map_err(|e| e.to_string()),
+                            None => Ok("Exportación cancelada.".to_string()),
+                        }
+                    },
+                    Message::CsvExportado,
+                );
+            }
+            CatalogosMessage::ImportarProductosCsv => {
+                return Task::perform(
+                    async {
+                        let file = rfd::AsyncFileDialog::new()
+                            .add_filter("CSV", &["csv"])
+                            .pick_file()
+                            .await?;
+                        std::fs::read_to_string(file.path()).ok()
+                    },
+                    Message::ProductosCsvImportado,
+                );
+            }
+            otro => update_catalogos_local(&mut self.catalogos, otro),
+        }
+        Task::none()
+    }
+
+    fn handle_config(&mut self, msg: ConfigMessage) -> Task<Message> {
+        match msg {
+            ConfigMessage::SeleccionarLogo => {
+                return Task::perform(
+                    async {
+                        let f = rfd::AsyncFileDialog::new()
+                            .add_filter("Imagen", &["png", "jpg", "jpeg"])
+                            .pick_file()
+                            .await;
+                        f.map(|h| h.path().to_string_lossy().to_string())
+                    },
+                    |p| Message::Config(ConfigMessage::LogoElegido(p)),
+                );
+            }
+            ConfigMessage::SeleccionarP12 => {
+                return Task::perform(
+                    async {
+                        let f = rfd::AsyncFileDialog::new()
+                            .add_filter("Certificado PKCS#12", &["p12", "pfx"])
+                            .pick_file()
+                            .await;
+                        f.map(|h| h.path().to_string_lossy().to_string())
+                    },
+                    |p| Message::Config(ConfigMessage::P12Elegido(p)),
+                );
+            }
+            ConfigMessage::VerificarYGuardarP12 => {
+                if self.config.p12_path.trim().is_empty() {
+                    self.config.mensaje_error = Some("Selecciona primero el archivo .p12.".to_string());
+                    return Task::none();
+                }
+                match inspeccionar_p12(self.config.p12_path.trim(), &self.config.p12_password) {
+                    Ok(info) => {
+                        let persisted = self
+                            .secretos
+                            .guardar(SECRETO_P12_PASSWORD, &self.config.p12_password)
+                            .unwrap_or(false);
+                        self.config.info_certificado = Some(info);
+                        self.config.mensaje_ok = Some(if persisted {
+                            "Certificado verificado y clave guardada en el keyring del sistema.".to_string()
+                        } else {
+                            "Certificado verificado (clave guardada en memoria para esta sesión).".to_string()
+                        });
+                    }
+                    Err(e) => {
+                        self.config.info_certificado = None;
+                        self.config.mensaje_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            ConfigMessage::GuardarEmisor => match self.config.construir_emisor() {
+                Ok(emisor) => {
+                    let estab = self.config.establecimiento.trim().to_string();
+                    let pto = self.config.punto_emision.trim().to_string();
+                    let seq = self.config.siguiente_secuencial.trim().parse::<u32>().unwrap_or(1);
+                    if estab.len() != 3 || pto.len() != 3 {
+                        self.config.mensaje_error =
+                            Some("Establecimiento y punto de emisión deben tener 3 dígitos.".to_string());
+                        return Task::none();
+                    }
+                    if let Err(e) = self.db.guardar_emisor(&emisor) {
+                        self.config.mensaje_error = Some(e.to_string());
+                    } else if let Err(e) = self.db.guardar_punto_emision(&estab, &pto, seq) {
+                        self.config.mensaje_error = Some(e.to_string());
+                    } else {
+                        self.ambiente_activo = emisor.ambiente;
+                        self.emitir.establecimiento = estab;
+                        self.emitir.punto_emision = pto;
+                        self.config.mensaje_ok = Some("Configuración del emisor guardada.".to_string());
+                        self.estado_global = "Datos del emisor actualizados.".to_string();
+                    }
+                    Task::none()
+                }
+                Err(e) => {
+                    self.config.mensaje_error = Some(e);
+                    Task::none()
+                }
+            },
+            ConfigMessage::GuardarSmtp => match self.config.construir_smtp() {
+                Ok(smtp) => {
+                    if let Err(e) = self.db.guardar_smtp(&smtp) {
+                        self.config.mensaje_error = Some(e.to_string());
+                    } else {
+                        let _ = self
+                            .secretos
+                            .guardar(SECRETO_SMTP_PASSWORD, &self.config.smtp_password);
+                        self.config.mensaje_ok = Some("Configuración SMTP guardada.".to_string());
+                    }
+                    Task::none()
+                }
+                Err(e) => {
+                    self.config.mensaje_error = Some(e);
+                    Task::none()
+                }
+            },
+            ConfigMessage::ProbarSmtp => match self.config.construir_smtp() {
+                Ok(smtp) => {
+                    self.config.probando_smtp = true;
+                    let pass = self.config.smtp_password.clone();
+                    Task::perform(
+                        async move { probar_conexion_smtp(&smtp, &pass).await.map_err(|e| e.to_string()) },
+                        Message::PruebaSmtpTerminada,
+                    )
+                }
+                Err(e) => {
+                    self.config.mensaje_error = Some(e);
+                    Task::none()
+                }
+            },
+            otro => {
+                update_config_local(&mut self.config, otro);
+                Task::none()
+            }
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let nav = row![
+            text("Facturador SRI").size(20),
+            space::horizontal().width(Length::Fixed(16.0)),
+            nav_btn("Emitir Factura", Vista::Emitir, self.vista_actual),
+            nav_btn("Historial", Vista::Historial, self.vista_actual),
+            nav_btn("Catálogos", Vista::Catalogos, self.vista_actual),
+            nav_btn("Configuración", Vista::Configuracion, self.vista_actual),
+            space::horizontal(),
+            container(
+                text(match self.ambiente_activo {
+                    Ambiente::Pruebas => "MODO PRUEBAS",
+                    Ambiente::Produccion => "PRODUCCIÓN",
+                })
+                .size(12)
+            )
+            .padding([4, 10])
+            .style(banner_ambiente_style(self.ambiente_activo)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let header = container(nav)
+            .padding([12, 20])
+            .style(header_bar_style)
+            .width(Length::Fill);
+
+        let contenido: Element<'_, Message> = match self.vista_actual {
+            Vista::Emitir => view_emitir(&self.emitir).map(Message::Emitir),
+            Vista::Historial => view_historial(&self.historial).map(Message::Historial),
+            Vista::Catalogos => view_catalogos(&self.catalogos).map(Message::Catalogos),
+            Vista::Configuracion => view_config(&self.config).map(Message::Config),
+        };
+
+        let footer = container(text(&self.estado_global).size(12))
+            .padding([6, 20])
+            .style(header_bar_style)
+            .width(Length::Fill);
+
+        column![
+            header,
+            container(contenido)
+                .padding(18)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            footer,
+        ]
+        .into()
+    }
+}
+
+fn nav_btn<'a>(label: &'a str, target: Vista, actual: Vista) -> Element<'a, Message> {
+    let btn = button(text(label).size(14));
+    if target == actual {
+        btn.style(button::primary)
+    } else {
+        btn.style(button::secondary)
+    }
+    .on_press(Message::CambiarVista(target))
+    .into()
+}

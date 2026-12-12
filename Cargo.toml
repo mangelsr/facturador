@@ -18,6 +18,7 @@ oxixml-dom = "0.1"
 printpdf = { version = "0.13", default-features = false, features = ["png", "jpeg"] }
 quick-xml = "0.42"
 reqwest = "0.13"
+rfd = "0.18"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rust_decimal = { version = "1.43", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
