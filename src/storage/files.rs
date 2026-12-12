@@ -113,6 +113,19 @@ impl RutasApp {
         fs::create_dir_all(&dir).map_err(|e| StorageError::Io(e.to_string()))?;
         Ok(dir.join("facturador.log"))
     }
+
+    /// Rota `facturador.log` a `facturador.log.1` si supera `max_bytes` y retorna la ruta activa.
+    pub fn rotar_log_si_excede(&self, max_bytes: u64) -> Result<PathBuf, StorageError> {
+        let lp = self.log_path()?;
+        if let Ok(meta) = fs::metadata(&lp)
+            && meta.len() >= max_bytes
+        {
+            let backup = lp.with_extension("log.1");
+            let _ = fs::remove_file(&backup);
+            fs::rename(&lp, &backup).map_err(|e| StorageError::Io(e.to_string()))?;
+        }
+        Ok(lp)
+    }
 }
 
 #[cfg(test)]
@@ -120,12 +133,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn log_path_crea_directorio_logs() {
+    fn log_path_crea_directorio_logs_y_rota_si_excede() {
         let base = std::env::temp_dir().join(format!("facturador_log_{}", std::process::id()));
         let rutas = RutasApp::en_directorio(base.clone()).unwrap();
         let lp = rutas.log_path().unwrap();
         assert!(lp.ends_with("logs/facturador.log"));
         assert!(base.join("logs").exists());
+
+        fs::write(&lp, b"0123456789abcdef").unwrap();
+        let rotado = rutas.rotar_log_si_excede(8).unwrap();
+        assert_eq!(rotado, lp);
+        assert!(lp.with_extension("log.1").exists());
+        assert!(!lp.exists());
+
         let _ = fs::remove_dir_all(&base);
     }
 }

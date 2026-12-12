@@ -9,15 +9,18 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::{BoxMakeWriter, MakeWriterExt};
 
 fn configurar_logging() {
+    const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("facturador=info,warn"));
-    let writer = match RutasApp::sistema().and_then(|r| r.log_path()).and_then(|p| {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(p)
-            .map_err(|e| facturador::storage::StorageError::Io(e.to_string()))
-    }) {
+    let writer = match RutasApp::sistema()
+        .and_then(|r| r.rotar_log_si_excede(MAX_LOG_BYTES))
+        .and_then(|p| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .map_err(|e| facturador::storage::StorageError::Io(e.to_string()))
+        }) {
         Ok(file) => BoxMakeWriter::new(std::io::stderr.and(Mutex::new(file))),
         Err(_) => BoxMakeWriter::new(std::io::stderr),
     };
