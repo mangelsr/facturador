@@ -543,13 +543,31 @@ pub fn view_emitir<'a>(state: &'a EmitirState) -> Element<'a, EmitirMessage> {
     .style(totals_hero_style)
     .width(Length::FillPortion(2));
 
-    let mut cuerpo = column![
-        selector_tipo_card,
-        cliente_card,
-        detalles_card,
-        row![opciones_pago, totales_card].spacing(14),
-    ]
-    .spacing(14);
+    let mut cuerpo = column![].spacing(14);
+    if let Some(aviso) = &state.mcp_aviso {
+        cuerpo = cuerpo.push(
+            container(
+                row![
+                    text(aviso).size(12),
+                    space::horizontal(),
+                    button(text("Ocultar").size(11))
+                        .padding([4, 10])
+                        .style(secondary_btn_style)
+                        .on_press(EmitirMessage::DescartarAvisoMcp),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding(12)
+            .style(alert_success_style)
+            .width(Length::Fill),
+        );
+    }
+    cuerpo = cuerpo
+        .push(selector_tipo_card)
+        .push(cliente_card)
+        .push(detalles_card)
+        .push(row![opciones_pago, totales_card].spacing(14));
 
     if let Some(err) = &state.error_validacion {
         cuerpo = cuerpo.push(

@@ -38,6 +38,7 @@ src/
 ├── domain/            # Modelos de factura, cálculos Decimal y validadores de RUC/cédula
 ├── sri/               # Clave de acceso (Módulo 11), XML v2.1.0, firma XAdES-BES y cliente SOAP
 ├── storage/           # Migraciones SQLite, repositorios, rutas en disco y manejo de secretos
+├── mcp/               # Servidor MCP local (solo pre-carga de borradores y catálogos)
 ├── ride/              # Generación de PDF RIDE con código de barras Code128
 ├── email/             # Cliente SMTP asíncrono para XML + RIDE PDF
 └── ui/                # Vistas Iced: Emitir, Historial, Catálogos y Configuración
@@ -95,5 +96,22 @@ La base de datos `facturador.sqlite3` y la carpeta `comprobantes/` se almacenan 
 
 ## Estado actual del desarrollo
 
-- **MVP implementado**: Emisión completa de **Facturas (`01`)**, historial con reconsulta/duplicación/reenvío, catálogos CRUD con CSV, RIDE PDF y correo SMTP.
-- Otros tipos de comprobantes (Notas de Crédito, Retenciones, Guías de Remisión) no están incluidos en esta primera versión.
+- **MVP implementado**: Emisión completa de **Facturas (`01`)**, **Notas de Crédito (`04`)** y **Retenciones (`07`)**, historial con reconsulta/duplicación/reenvío, catálogos CRUD con CSV, RIDE PDF, correo SMTP y servidor **MCP** local para agentes de IA.
+
+---
+
+## Servidor MCP para Agentes de IA (Solo Pre-carga)
+
+La aplicación incluye un servidor **Model Context Protocol (MCP)** diseñado con **permisos estrictamente limitados a consulta de catálogos y pre-carga de información**:
+
+- **Permitido**: buscar/pre-cargar clientes y productos en SQLite, consultar estado no sensible y pre-cargar borradores de Factura (`01`), Nota de Crédito (`04`) y Retención (`07`) en la pantalla **Emitir**.
+- **Bloqueado por diseño**: no existen herramientas ni acceso a secretos para firmar documentos (`.p12`), consumir secuenciales, enviar comprobantes al SRI (ni en Pruebas ni en Producción) o enviar correos SMTP.
+
+### Modos de conexión
+
+1. **HTTP Streamable local (en vivo con la app abierta)**:
+   - Activo por defecto en `http://127.0.0.1:8787/mcp` (configurable o desactivable desde **Configuración → Servidor MCP**).
+   - Actualiza en tiempo real el formulario **Emitir** y los catálogos de la ventana abierta.
+2. **Stdio (`facturador --mcp`)**:
+   - Ejecuta `facturador --mcp` para clientes stdio (Claude Desktop, Cursor, Antigravity, etc.).
+   - Si la app de escritorio está abierta en `127.0.0.1:8787`, sincroniza las pre-cargas en vivo; si está cerrada, guarda el borrador pendiente en SQLite para cargarlo automáticamente al abrir la app.

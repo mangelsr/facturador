@@ -9,6 +9,7 @@ use iced::{Alignment, Element, Length};
 use crate::app_service::InfoCertificado;
 use crate::domain::Ambiente;
 use crate::domain::identificacion::validar_ruc;
+use crate::mcp::MCP_DEFAULT_PORT;
 use crate::storage::models::{ConfigEmisor, ConfigSmtp, PuntoEmision};
 use crate::ui::theme::{
     OpcionAmbiente, alert_error_style, alert_success_style, banner_ambiente_style, card_style,
@@ -51,6 +52,11 @@ pub enum ConfigMessage {
     SmtpTlsToggled(bool),
     GuardarSmtp,
     ProbarSmtp,
+    McpHabilitadoToggled(bool),
+    McpPuertoChanged(String),
+    GuardarMcp,
+    CopiarConfigMcpHttp,
+    CopiarConfigMcpStdio,
     CopiarRutaLog,
 }
 
@@ -84,6 +90,10 @@ pub struct ConfigState {
     pub smtp_remitente_correo: String,
     pub smtp_usar_tls: bool,
     pub probando_smtp: bool,
+    pub mcp_habilitado: bool,
+    pub mcp_puerto: String,
+    pub mcp_estado: String,
+    pub mcp_precargas_sesion: usize,
     pub log_path: String,
     pub mensaje_ok: Option<String>,
     pub mensaje_error: Option<String>,
@@ -121,6 +131,10 @@ impl Default for ConfigState {
             smtp_remitente_correo: String::new(),
             smtp_usar_tls: true,
             probando_smtp: false,
+            mcp_habilitado: true,
+            mcp_puerto: MCP_DEFAULT_PORT.to_string(),
+            mcp_estado: "Detenido".to_string(),
+            mcp_precargas_sesion: 0,
             log_path: String::new(),
             mensaje_ok: None,
             mensaje_error: None,
@@ -176,6 +190,18 @@ impl ConfigState {
             p12_path: opt(&self.p12_path),
             ambiente: self.ambiente,
         })
+    }
+
+    pub fn validar_puerto_mcp(&self) -> Result<u16, String> {
+        let port = self
+            .mcp_puerto
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| "El puerto MCP debe ser un número entero válido.".to_string())?;
+        if port < 1024 {
+            return Err("El puerto MCP debe estar entre 1024 y 65535.".to_string());
+        }
+        Ok(port)
     }
 
     pub fn construir_smtp(&self) -> Result<ConfigSmtp, String> {
@@ -247,6 +273,8 @@ pub fn update_config_local(state: &mut ConfigState, msg: ConfigMessage) {
         ConfigMessage::SmtpRemitenteNombreChanged(v) => state.smtp_remitente_nombre = v,
         ConfigMessage::SmtpRemitenteCorreoChanged(v) => state.smtp_remitente_correo = v,
         ConfigMessage::SmtpTlsToggled(b) => state.smtp_usar_tls = b,
+        ConfigMessage::McpHabilitadoToggled(b) => state.mcp_habilitado = b,
+        ConfigMessage::McpPuertoChanged(v) => state.mcp_puerto = v,
         ConfigMessage::LogoElegido(None)
         | ConfigMessage::P12Elegido(None)
         | ConfigMessage::SeleccionarLogo
@@ -255,6 +283,9 @@ pub fn update_config_local(state: &mut ConfigState, msg: ConfigMessage) {
         | ConfigMessage::GuardarEmisor
         | ConfigMessage::GuardarSmtp
         | ConfigMessage::ProbarSmtp
+        | ConfigMessage::GuardarMcp
+        | ConfigMessage::CopiarConfigMcpHttp
+        | ConfigMessage::CopiarConfigMcpStdio
         | ConfigMessage::CopiarRutaLog => {}
     }
 }
@@ -566,6 +597,56 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
     .style(card_style)
     .width(Length::Fill);
 
+    let mcp_card = container(
+        column![
+            row![
+                text("Servidor MCP para Agentes de IA (Solo Pre-carga)").size(16),
+                space::horizontal(),
+                checkbox(state.mcp_habilitado)
+                    .label("Habilitar servidor MCP local (127.0.0.1)")
+                    .on_toggle(ConfigMessage::McpHabilitadoToggled),
+            ]
+            .align_y(Alignment::Center),
+            text(
+                "Modo seguro: permite a agentes IA consultar catálogos y pre-cargar borradores. Firma (.p12), envío al SRI (Pruebas/Producción) y correo SMTP bloqueados."
+            )
+            .size(12)
+            .style(text_muted_style),
+            row![
+                text("Puerto local:").size(13),
+                text_input("8787", &state.mcp_puerto)
+                    .style(input_rounded_style)
+                    .on_input(ConfigMessage::McpPuertoChanged)
+                    .width(Length::Fixed(90.0)),
+                button(text("Aplicar y Guardar MCP").size(13))
+                    .padding([8, 14])
+                    .style(primary_btn_style)
+                    .on_press(ConfigMessage::GuardarMcp),
+                space::horizontal(),
+                button(text("Copiar JSON HTTP").size(12))
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
+                    .on_press(ConfigMessage::CopiarConfigMcpHttp),
+                button(text("Copiar JSON Stdio (--mcp)").size(12))
+                    .padding([7, 12])
+                    .style(secondary_btn_style)
+                    .on_press(ConfigMessage::CopiarConfigMcpStdio),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            text(format!(
+                "Estado: {} • Pre-cargas en sesión: {}",
+                state.mcp_estado, state.mcp_precargas_sesion
+            ))
+            .size(12)
+            .style(text_muted_style),
+        ]
+        .spacing(10),
+    )
+    .padding(18)
+    .style(card_style)
+    .width(Length::Fill);
+
     let diagnostico_card = container(
         row![
             column![
@@ -592,7 +673,15 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
     .style(card_style)
     .width(Length::Fill);
 
-    let mut root = column![banner, emisor_card, p12_card, smtp_card, diagnostico_card].spacing(14);
+    let mut root = column![
+        banner,
+        emisor_card,
+        p12_card,
+        smtp_card,
+        mcp_card,
+        diagnostico_card,
+    ]
+    .spacing(14);
     if let Some(ok) = &state.mensaje_ok {
         root = root.push(
             container(text(ok).size(13))
@@ -693,6 +782,9 @@ mod tests {
             ConfigMessage::GuardarEmisor,
             ConfigMessage::GuardarSmtp,
             ConfigMessage::ProbarSmtp,
+            ConfigMessage::GuardarMcp,
+            ConfigMessage::CopiarConfigMcpHttp,
+            ConfigMessage::CopiarConfigMcpStdio,
             ConfigMessage::CopiarRutaLog,
         ] {
             update_config_local(&mut st2, msg);

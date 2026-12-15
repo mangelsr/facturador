@@ -30,8 +30,46 @@ fn configurar_logging() {
         .try_init();
 }
 
+fn parsear_puerto_cli(args: &[String]) -> Option<u16> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if let Some(val) = arg.strip_prefix("--port=") {
+            return val.parse::<u16>().ok();
+        }
+        if arg == "--port" || arg == "-p" {
+            return iter.next().and_then(|v| v.parse::<u16>().ok());
+        }
+    }
+    None
+}
+
 pub fn main() -> iced::Result {
     configurar_logging();
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Facturador SRI — Escritorio\n\n\
+             Uso:\n\
+             \tfacturador              Inicia la aplicación gráfica de escritorio\n\
+             \tfacturador --mcp        Inicia el servidor MCP por stdio (solo pre-carga)\n\
+             \t  --port <PUERTO>       Puerto HTTP local del escritorio a sincronizar (defecto: 8787)"
+        );
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--mcp" || a == "mcp") {
+        let puerto_override = parsear_puerto_cli(&args);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("no se pudo iniciar runtime tokio para MCP");
+        if let Err(err) = rt.block_on(facturador::mcp::ejecutar_mcp_stdio_sistema(puerto_override)) {
+            eprintln!("Error en servidor MCP stdio: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     iced::application(FacturadorApp::new, FacturadorApp::update, FacturadorApp::view)
         .title("Facturador SRI — Escritorio")

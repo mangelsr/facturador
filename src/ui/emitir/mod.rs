@@ -22,6 +22,7 @@ use crate::domain::{
     CampoAdicional, ComprobanteBorrador, DetalleFactura, FormaPago, ImpuestoRetencion, TarifaIva,
     TipoComprobante, TipoIdentificacion, calcular_totales_preview, redondear_2,
 };
+use crate::mcp::{BorradorPrecargado, DatosBorradorPrecargado};
 use crate::sri::firma::AlgoritmoFirma;
 use crate::storage::models::{Cliente, FacturaRegistro, Producto, PuntoEmision};
 use crate::ui::theme::{
@@ -186,6 +187,7 @@ pub enum EmitirMessage {
     LineaTarifaChanged(usize, OpcionTarifaIva),
     EmitirFactura,
     LimpiarFormulario,
+    DescartarAvisoMcp,
     AbrirRideResultado(String),
     CopiarClaveResultado(String),
 }
@@ -222,6 +224,7 @@ pub struct EmitirState {
     pub emitiendo: bool,
     pub error_validacion: Option<String>,
     pub ultimo_resultado: Option<ResultadoFlujoEmision>,
+    pub mcp_aviso: Option<String>,
 }
 
 impl EmitirState {
@@ -266,6 +269,7 @@ impl EmitirState {
             emitiendo: false,
             error_validacion: None,
             ultimo_resultado: None,
+            mcp_aviso: None,
         }
     }
 
@@ -337,6 +341,115 @@ impl EmitirState {
             .collect()
     }
 
+    fn formas_pago_a_borrador(formas_pago: Vec<FormaPago>) -> Vec<FormaPagoBorrador> {
+        let mut formas: Vec<FormaPagoBorrador> = formas_pago
+            .into_iter()
+            .map(|fp| FormaPagoBorrador {
+                forma_pago: OpcionFormaPago::desde_codigo(&fp.codigo),
+                monto: fp.total.map(|t| t.normalize().to_string()).unwrap_or_default(),
+                plazo_dias: fp.plazo.to_string(),
+                unidad_tiempo: fp.unidad_tiempo,
+            })
+            .collect();
+        if formas.is_empty() {
+            formas.push(FormaPagoBorrador::default());
+        }
+        formas
+    }
+
+    fn retenciones_a_borrador(impuestos: Vec<ImpuestoRetencion>) -> Vec<RetencionLineaBorrador> {
+        let mut lineas_ret: Vec<RetencionLineaBorrador> = impuestos
+            .into_iter()
+            .map(|imp| RetencionLineaBorrador {
+                codigo: imp.codigo,
+                codigo_retencion: imp.codigo_retencion,
+                base_imponible: imp.base_imponible.normalize().to_string(),
+                porcentaje_retener: imp.porcentaje_retener.normalize().to_string(),
+                num_doc_sustento: imp.num_doc_sustento,
+                fecha_doc_sustento: imp
+                    .fecha_emision_doc_sustento
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            })
+            .collect();
+        if lineas_ret.is_empty() {
+            lineas_ret.push(RetencionLineaBorrador::default());
+        }
+        lineas_ret
+    }
+
+    /// Pre-carga en el formulario un borrador enviado por un agente IA vía MCP (sin emitir ni firmar).
+    pub fn cargar_borrador_precargado(&mut self, borrador: &BorradorPrecargado) {
+        self.ultimo_resultado = None;
+        self.error_validacion = None;
+        let nota = borrador
+            .nota_agente
+            .as_deref()
+            .map(|n| format!(" Nota del agente: {n}"))
+            .unwrap_or_default();
+        self.mcp_aviso = Some(format!(
+            "Borrador pre-cargado por agente IA vía MCP (sin firma ni envío). Revisa los datos antes de emitir.{nota}"
+        ));
+
+        match borrador.comprobante.clone() {
+            DatosBorradorPrecargado::Factura(f) => {
+                self.tipo_comprobante = TipoComprobante::Factura;
+                self.establecimiento = f.establecimiento;
+                self.punto_emision = f.punto_emision;
+                self.aplicar_identidad_duplicada(
+                    None,
+                    f.tipo_identificacion,
+                    f.identificacion,
+                    f.razon_social,
+                    f.direccion,
+                    f.correo,
+                );
+                self.guardar_cliente = f.guardar_en_catalogo;
+                self.propina = f.propina.normalize().to_string();
+                let formas = Self::formas_pago_a_borrador(f.formas_pago);
+                self.forma_pago = formas[0].forma_pago.clone();
+                self.plazo_dias = formas[0].plazo_dias.clone();
+                self.formas_pago = formas;
+                self.info_adicional = Self::campos_adicionales_a_borrador(f.info_adicional);
+                self.lineas = Self::detalles_a_lineas_borrador(f.detalles);
+            }
+            DatosBorradorPrecargado::NotaCredito(nc) => {
+                self.tipo_comprobante = TipoComprobante::NotaCredito;
+                self.establecimiento = nc.establecimiento;
+                self.punto_emision = nc.punto_emision;
+                self.aplicar_identidad_duplicada(
+                    None,
+                    nc.tipo_identificacion,
+                    nc.identificacion,
+                    nc.razon_social,
+                    None,
+                    nc.correo,
+                );
+                self.nc_num_doc_modificado = nc.num_doc_modificado;
+                self.nc_fecha_doc_sustento = nc.fecha_emision_doc_sustento.format("%Y-%m-%d").to_string();
+                self.nc_motivo = nc.motivo;
+                self.info_adicional = Self::campos_adicionales_a_borrador(nc.info_adicional);
+                self.lineas = Self::detalles_a_lineas_borrador(nc.detalles);
+            }
+            DatosBorradorPrecargado::Retencion(r) => {
+                self.tipo_comprobante = TipoComprobante::Retencion;
+                self.establecimiento = r.establecimiento;
+                self.punto_emision = r.punto_emision;
+                self.aplicar_identidad_duplicada(
+                    None,
+                    r.tipo_identificacion,
+                    r.identificacion,
+                    r.razon_social,
+                    None,
+                    r.correo,
+                );
+                self.ret_periodo_fiscal = r.periodo_fiscal;
+                self.ret_lineas = Self::retenciones_a_borrador(r.impuestos);
+                self.info_adicional = Self::campos_adicionales_a_borrador(r.info_adicional);
+            }
+        }
+    }
+
     pub fn cargar_comprobante_duplicado(
         &mut self,
         reg: &FacturaRegistro,
@@ -359,19 +472,7 @@ impl EmitirState {
                     b.correo_comprador,
                 );
                 self.propina = b.propina.normalize().to_string();
-                let mut formas: Vec<FormaPagoBorrador> = b
-                    .formas_pago
-                    .into_iter()
-                    .map(|fp| FormaPagoBorrador {
-                        forma_pago: OpcionFormaPago::desde_codigo(&fp.codigo),
-                        monto: fp.total.map(|t| t.normalize().to_string()).unwrap_or_default(),
-                        plazo_dias: fp.plazo.to_string(),
-                        unidad_tiempo: fp.unidad_tiempo,
-                    })
-                    .collect();
-                if formas.is_empty() {
-                    formas.push(FormaPagoBorrador::default());
-                }
+                let formas = Self::formas_pago_a_borrador(b.formas_pago);
                 self.forma_pago = formas[0].forma_pago.clone();
                 self.plazo_dias = formas[0].plazo_dias.clone();
                 self.formas_pago = formas;
@@ -405,25 +506,7 @@ impl EmitirState {
                     r.correo_sujeto,
                 );
                 self.ret_periodo_fiscal = r.periodo_fiscal;
-                let mut lineas_ret: Vec<RetencionLineaBorrador> = r
-                    .impuestos
-                    .into_iter()
-                    .map(|imp| RetencionLineaBorrador {
-                        codigo: imp.codigo,
-                        codigo_retencion: imp.codigo_retencion,
-                        base_imponible: imp.base_imponible.normalize().to_string(),
-                        porcentaje_retener: imp.porcentaje_retener.normalize().to_string(),
-                        num_doc_sustento: imp.num_doc_sustento,
-                        fecha_doc_sustento: imp
-                            .fecha_emision_doc_sustento
-                            .format("%Y-%m-%d")
-                            .to_string(),
-                    })
-                    .collect();
-                if lineas_ret.is_empty() {
-                    lineas_ret.push(RetencionLineaBorrador::default());
-                }
-                self.ret_lineas = lineas_ret;
+                self.ret_lineas = Self::retenciones_a_borrador(r.impuestos);
                 self.info_adicional = Self::campos_adicionales_a_borrador(r.info_adicional);
             }
         }
@@ -476,6 +559,7 @@ impl EmitirState {
         self.ret_lineas = vec![RetencionLineaBorrador::default()];
         self.error_validacion = None;
         self.ultimo_resultado = None;
+        self.mcp_aviso = None;
     }
 
     fn construir_detalles(&self) -> Result<Vec<DetalleFactura>, String> {
@@ -948,6 +1032,7 @@ pub fn update_emitir(state: &mut EmitirState, msg: EmitirMessage) {
             }
         }
         EmitirMessage::LimpiarFormulario => state.limpiar(),
+        EmitirMessage::DescartarAvisoMcp => state.mcp_aviso = None,
         EmitirMessage::EmitirFactura
         | EmitirMessage::AbrirRideResultado(_)
         | EmitirMessage::CopiarClaveResultado(_) => {}

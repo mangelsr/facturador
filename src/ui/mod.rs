@@ -19,6 +19,10 @@ use crate::app_service::{
 };
 use crate::domain::Ambiente;
 use crate::email::probar_conexion_smtp;
+use crate::mcp::{
+    McpUiEvent, PREF_MCP_HABILITADO, PREF_MCP_PUERTO, consumir_borrador_pendiente,
+    ejecutar_servidor_http_ui, leer_config_mcp_db, snippet_config_http, snippet_config_stdio,
+};
 use crate::ride::abrir_pdf_en_visor;
 use crate::storage::SqliteStorage;
 use crate::storage::models::FiltroFacturas;
@@ -63,6 +67,7 @@ pub enum Message {
     ClientesCsvImportado(Option<Result<ResumenImportacionCsv, String>>),
     ProductosCsvImportado(Option<Result<ResumenImportacionCsv, String>>),
     CsvExportado(Result<String, String>),
+    McpEvento(McpUiEvent),
     AtajoTeclado(keyboard::Event),
     NoOp,
 }
@@ -72,6 +77,8 @@ pub struct FacturadorApp {
     vista_actual: Vista,
     ambiente_activo: Ambiente,
     modo_oscuro: bool,
+    mcp_activo: bool,
+    mcp_puerto_activo: u16,
     estado_global: String,
     emitir: EmitirState,
     historial: HistorialState,
@@ -148,11 +155,25 @@ impl FacturadorApp {
         emitir.establecimiento = config.establecimiento.clone();
         emitir.punto_emision = config.punto_emision.clone();
 
-        let vista_inicial = if db.obtener_emisor().ok().flatten().is_none() {
+        let (mcp_activo, mcp_puerto_activo) = leer_config_mcp_db(db);
+        config.mcp_habilitado = mcp_activo;
+        config.mcp_puerto = mcp_puerto_activo.to_string();
+        config.mcp_estado = if mcp_activo {
+            format!("Iniciando en http://127.0.0.1:{mcp_puerto_activo}/mcp...")
+        } else {
+            "Deshabilitado".to_string()
+        };
+
+        let borrador_pendiente = consumir_borrador_pendiente(db);
+        let mut vista_inicial = if db.obtener_emisor().ok().flatten().is_none() {
             Vista::Configuracion
         } else {
             Vista::Emitir
         };
+        if let Some(borrador) = &borrador_pendiente {
+            emitir.cargar_borrador_precargado(borrador);
+            vista_inicial = Vista::Emitir;
+        }
 
         let catalogos = CatalogosState {
             clientes,
@@ -174,7 +195,9 @@ impl FacturadorApp {
             .flatten()
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
-        let estado_global = if vista_inicial == Vista::Configuracion {
+        let estado_global = if borrador_pendiente.is_some() {
+            "Borrador pre-cargado vía MCP listo para revisar (sin firma ni envío).".to_string()
+        } else if vista_inicial == Vista::Configuracion {
             "Configura los datos de tu RUC y certificado .p12 para comenzar a emitir.".to_string()
         } else {
             format!("Listo • Base SQLite: {}", db.rutas.db_path().display())
@@ -185,6 +208,8 @@ impl FacturadorApp {
             vista_actual: vista_inicial,
             ambiente_activo,
             modo_oscuro,
+            mcp_activo,
+            mcp_puerto_activo,
             estado_global,
             emitir,
             historial,
@@ -198,7 +223,20 @@ impl FacturadorApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().map(Message::AtajoTeclado)
+        let teclado = keyboard::listen().map(Message::AtajoTeclado);
+        if self.mcp_activo {
+            let mcp_sub = Subscription::run_with(
+                McpSubscriptionKey {
+                    puerto: self.mcp_puerto_activo,
+                    db: Arc::clone(&self.services.db),
+                },
+                mcp_subscription_stream,
+            )
+            .map(Message::McpEvento);
+            Subscription::batch([teclado, mcp_sub])
+        } else {
+            teclado
+        }
     }
 
     fn recargar_catalogos(&mut self) {
@@ -458,6 +496,38 @@ impl FacturadorApp {
                 match res {
                     Ok(msg) => self.estado_global = msg,
                     Err(e) => self.estado_global = format!("Error exportando CSV: {e}"),
+                }
+                Task::none()
+            }
+            Message::McpEvento(ev) => {
+                match ev {
+                    McpUiEvent::ServidorIniciado { puerto } => {
+                        self.config.mcp_estado =
+                            format!("Activo en http://127.0.0.1:{puerto}/mcp (solo pre-carga)");
+                    }
+                    McpUiEvent::ErrorServidor(err) => {
+                        self.config.mcp_estado = format!("Error: {err}");
+                    }
+                    McpUiEvent::BorradorPrecargado(borrador) => {
+                        let etiqueta = borrador.tipo().etiqueta();
+                        self.emitir.cargar_borrador_precargado(&borrador);
+                        self.vista_actual = Vista::Emitir;
+                        self.config.mcp_precargas_sesion += 1;
+                        self.estado_global = format!(
+                            "MCP: {etiqueta} pre-cargado en borrador (sin firma ni envío)."
+                        );
+                    }
+                    McpUiEvent::LimpiarBorrador { nota } => {
+                        self.emitir.limpiar();
+                        self.estado_global = nota.unwrap_or_else(|| {
+                            "MCP: formulario de emisión restablecido.".to_string()
+                        });
+                    }
+                    McpUiEvent::CatalogoActualizado { descripcion } => {
+                        self.recargar_catalogos();
+                        self.config.mcp_precargas_sesion += 1;
+                        self.estado_global = descripcion;
+                    }
                 }
                 Task::none()
             }
@@ -891,6 +961,74 @@ impl FacturadorApp {
                     Task::none()
                 }
             },
+            ConfigMessage::McpHabilitadoToggled(b) => {
+                self.config.mcp_habilitado = b;
+                self.mcp_activo = b;
+                let _ = self
+                    .services
+                    .db
+                    .guardar_preferencia(PREF_MCP_HABILITADO, if b { "1" } else { "0" });
+                self.config.mcp_estado = if b {
+                    format!("Iniciando en http://127.0.0.1:{}/mcp...", self.mcp_puerto_activo)
+                } else {
+                    "Deshabilitado".to_string()
+                };
+                self.estado_global = if b {
+                    "Servidor MCP local habilitado (solo pre-carga).".to_string()
+                } else {
+                    "Servidor MCP local deshabilitado.".to_string()
+                };
+                Task::none()
+            }
+            ConfigMessage::GuardarMcp => match self.config.validar_puerto_mcp() {
+                Ok(puerto) => {
+                    if let Err(e) = self.services.db.guardar_preferencia(
+                        PREF_MCP_HABILITADO,
+                        if self.config.mcp_habilitado { "1" } else { "0" },
+                    ) {
+                        self.config.mensaje_error = Some(e.to_string());
+                        return Task::none();
+                    }
+                    if let Err(e) = self
+                        .services
+                        .db
+                        .guardar_preferencia(PREF_MCP_PUERTO, &puerto.to_string())
+                    {
+                        self.config.mensaje_error = Some(e.to_string());
+                        return Task::none();
+                    }
+                    self.mcp_activo = self.config.mcp_habilitado;
+                    self.mcp_puerto_activo = puerto;
+                    self.config.mcp_estado = if self.mcp_activo {
+                        format!("Activo/Reiniciando en http://127.0.0.1:{puerto}/mcp")
+                    } else {
+                        "Deshabilitado".to_string()
+                    };
+                    self.config.mensaje_ok = Some(format!(
+                        "Configuración MCP guardada (puerto {puerto}, solo pre-carga)."
+                    ));
+                    self.estado_global = format!("MCP configurado en 127.0.0.1:{puerto}.");
+                    Task::none()
+                }
+                Err(e) => {
+                    self.config.mensaje_error = Some(e);
+                    Task::none()
+                }
+            },
+            ConfigMessage::CopiarConfigMcpHttp => {
+                let json = snippet_config_http(self.mcp_puerto_activo);
+                self.estado_global =
+                    format!("Configuración MCP HTTP (puerto {}) copiada.", self.mcp_puerto_activo);
+                iced::clipboard::write(json)
+            }
+            ConfigMessage::CopiarConfigMcpStdio => {
+                let ruta = std::env::current_exe()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| "facturador".to_string());
+                let json = snippet_config_stdio(&ruta);
+                self.estado_global = "Configuración MCP Stdio (--mcp) copiada.".to_string();
+                iced::clipboard::write(json)
+            }
             ConfigMessage::CopiarRutaLog => {
                 if self.config.log_path.is_empty() {
                     self.estado_global = "Ruta de log no disponible.".to_string();
@@ -973,6 +1111,21 @@ impl FacturadorApp {
                 .width(Length::Fill)
                 .style(sidebar_theme_btn_style)
                 .on_press(Message::AlternarTema),
+                container(
+                    column![
+                        text("MCP AGENTES IA").size(10),
+                        text(if self.mcp_activo {
+                            format!("127.0.0.1:{} • Solo pre-carga", self.mcp_puerto_activo)
+                        } else {
+                            "Deshabilitado".to_string()
+                        })
+                        .size(11),
+                    ]
+                    .spacing(2),
+                )
+                .padding(10)
+                .style(sidebar_emisor_box_style)
+                .width(Length::Fill),
                 container(
                     column![
                         text("AMBIENTE ACTIVO").size(10),
@@ -1112,6 +1265,48 @@ async fn guardar_csv_con_dialogo(
             .map_err(|e| e.to_string()),
         None => Ok("Exportación cancelada.".to_string()),
     }
+}
+
+#[derive(Clone)]
+struct McpSubscriptionKey {
+    puerto: u16,
+    db: Arc<SqliteStorage>,
+}
+
+impl std::hash::Hash for McpSubscriptionKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.puerto.hash(state);
+        (Arc::as_ptr(&self.db) as usize).hash(state);
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn mcp_subscription_stream(
+    key: &McpSubscriptionKey,
+) -> iced::futures::stream::BoxStream<'static, McpUiEvent> {
+    use iced::futures::{SinkExt, StreamExt};
+    let puerto = key.puerto;
+    let db = Arc::clone(&key.db);
+    iced::stream::channel(
+        32,
+        move |mut output: iced::futures::channel::mpsc::Sender<McpUiEvent>| async move {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _guard = AbortOnDrop(tokio::spawn(ejecutar_servidor_http_ui(puerto, db, tx)));
+            while let Some(ev) = rx.recv().await {
+                if output.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        },
+    )
+    .boxed()
 }
 
 #[cfg(test)]

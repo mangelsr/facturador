@@ -410,4 +410,105 @@ fn cubre_estado_validaciones_duplicado_y_vista_emitir() {
     assert_eq!(st.tipo_comprobante, TipoComprobante::Retencion);
     assert_eq!(st.ret_periodo_fiscal, "11/2026");
     assert_eq!(st.ret_lineas[0].codigo_retencion, "312");
+
+    // Pre-carga MCP en EmitirState (Factura, Nota de Crédito, Retención)
+    let b_fac = BorradorPrecargado {
+        origen: "MCP".to_string(),
+        creado_en: "2026-12-14T19:00:00-05:00".to_string(),
+        nota_agente: Some("Pedido #99".to_string()),
+        comprobante: DatosBorradorPrecargado::Factura(crate::mcp::BorradorFacturaPrecargada {
+            establecimiento: "002".to_string(),
+            punto_emision: "003".to_string(),
+            tipo_identificacion: TipoIdentificacion::Cedula,
+            identificacion: "1710034065".to_string(),
+            razon_social: "JUAN MCP".to_string(),
+            direccion: Some("Quito".to_string()),
+            correo: Some("juan@mcp.ec".to_string()),
+            guardar_en_catalogo: true,
+            propina: Decimal::ZERO,
+            formas_pago: vec![FormaPago::default()],
+            detalles: vec![DetalleFactura {
+                codigo_principal: "M-1".to_string(),
+                codigo_auxiliar: None,
+                descripcion: "Servicio IA".to_string(),
+                cantidad: Decimal::ONE,
+                precio_unitario: Decimal::from(40),
+                descuento: Decimal::ZERO,
+                tarifa_iva: TarifaIva::Quince,
+            }],
+            info_adicional: vec![CampoAdicional {
+                nombre: "Ref".to_string(),
+                valor: "MCP".to_string(),
+            }],
+        }),
+    };
+    st.cargar_borrador_precargado(&b_fac);
+    assert_eq!(st.tipo_comprobante, TipoComprobante::Factura);
+    assert_eq!(st.razon_social, "JUAN MCP");
+    assert!(st.mcp_aviso.as_deref().unwrap().contains("Pedido #99"));
+    let _ = view_emitir(&st);
+    update_emitir(&mut st, EmitirMessage::DescartarAvisoMcp);
+    assert!(st.mcp_aviso.is_none());
+
+    let b_nc = BorradorPrecargado {
+        origen: "MCP".to_string(),
+        creado_en: "2026-12-14T19:00:00-05:00".to_string(),
+        nota_agente: None,
+        comprobante: DatosBorradorPrecargado::NotaCredito(
+            crate::mcp::BorradorNotaCreditoPrecargada {
+                establecimiento: "001".to_string(),
+                punto_emision: "001".to_string(),
+                tipo_identificacion: TipoIdentificacion::Ruc,
+                identificacion: "1790016919001".to_string(),
+                razon_social: "EMPRESA MCP".to_string(),
+                correo: None,
+                num_doc_modificado: "001-001-000000010".to_string(),
+                fecha_emision_doc_sustento: fecha,
+                motivo: "Anulación".to_string(),
+                detalles: vec![DetalleFactura {
+                    codigo_principal: "M-1".to_string(),
+                    codigo_auxiliar: None,
+                    descripcion: "Servicio IA".to_string(),
+                    cantidad: Decimal::ONE,
+                    precio_unitario: Decimal::TEN,
+                    descuento: Decimal::ZERO,
+                    tarifa_iva: TarifaIva::Quince,
+                }],
+                info_adicional: vec![],
+            },
+        ),
+    };
+    st.cargar_borrador_precargado(&b_nc);
+    assert_eq!(st.tipo_comprobante, TipoComprobante::NotaCredito);
+    assert_eq!(st.nc_num_doc_modificado, "001-001-000000010");
+
+    let b_ret = BorradorPrecargado {
+        origen: "MCP".to_string(),
+        creado_en: "2026-12-14T19:00:00-05:00".to_string(),
+        nota_agente: None,
+        comprobante: DatosBorradorPrecargado::Retencion(
+            crate::mcp::BorradorRetencionPrecargada {
+                establecimiento: "001".to_string(),
+                punto_emision: "001".to_string(),
+                tipo_identificacion: TipoIdentificacion::Ruc,
+                identificacion: "1790016919001".to_string(),
+                razon_social: "PROVEEDOR MCP".to_string(),
+                correo: None,
+                periodo_fiscal: "12/2026".to_string(),
+                impuestos: vec![ImpuestoRetencion {
+                    codigo: "1".to_string(),
+                    codigo_retencion: "303".to_string(),
+                    base_imponible: Decimal::from(100),
+                    porcentaje_retener: Decimal::TEN,
+                    cod_doc_sustento: "01".to_string(),
+                    num_doc_sustento: "001001000000001".to_string(),
+                    fecha_emision_doc_sustento: fecha,
+                }],
+                info_adicional: vec![],
+            },
+        ),
+    };
+    st.cargar_borrador_precargado(&b_ret);
+    assert_eq!(st.tipo_comprobante, TipoComprobante::Retencion);
+    assert_eq!(st.ret_periodo_fiscal, "12/2026");
 }

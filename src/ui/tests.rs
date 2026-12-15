@@ -428,5 +428,59 @@ fn cubre_inicializacion_vistas_atajos_y_flujos_facturador_app() {
     let _ = app.update(Message::Config(ConfigMessage::ProbarSmtp));
     let _ = app.update(Message::Config(ConfigMessage::CopiarRutaLog));
 
+    // MCP configuración y eventos en vivo
+    let _ = app.update(Message::Config(ConfigMessage::McpPuertoChanged("80".to_string())));
+    let _ = app.update(Message::Config(ConfigMessage::GuardarMcp));
+    assert!(app.config.mensaje_error.is_some());
+    let _ = app.update(Message::Config(ConfigMessage::McpPuertoChanged("9876".to_string())));
+    let _ = app.update(Message::Config(ConfigMessage::GuardarMcp));
+    assert_eq!(app.mcp_puerto_activo, 9876);
+    let _ = app.update(Message::Config(ConfigMessage::CopiarConfigMcpHttp));
+    let _ = app.update(Message::Config(ConfigMessage::CopiarConfigMcpStdio));
+    let _ = app.update(Message::Config(ConfigMessage::McpHabilitadoToggled(false)));
+    assert!(!app.mcp_activo);
+    let _ = app.update(Message::Config(ConfigMessage::McpHabilitadoToggled(true)));
+    assert!(app.mcp_activo);
+
+    let _ = app.update(Message::McpEvento(McpUiEvent::ServidorIniciado { puerto: 9876 }));
+    let _ = app.update(Message::McpEvento(McpUiEvent::ErrorServidor("puerto ocupado".to_string())));
+    let _ = app.update(Message::McpEvento(McpUiEvent::CatalogoActualizado {
+        descripcion: "Cliente cargado".to_string(),
+    }));
+    let _ = app.update(Message::McpEvento(McpUiEvent::BorradorPrecargado(Box::new(
+        crate::mcp::BorradorPrecargado {
+            origen: "MCP".to_string(),
+            creado_en: "2026-12-14T19:00:00-05:00".to_string(),
+            nota_agente: Some("Prueba UI".to_string()),
+            comprobante: crate::mcp::DatosBorradorPrecargado::Factura(
+                crate::mcp::BorradorFacturaPrecargada {
+                    establecimiento: "001".to_string(),
+                    punto_emision: "001".to_string(),
+                    tipo_identificacion: TipoIdentificacion::ConsumidorFinal,
+                    identificacion: "9999999999999".to_string(),
+                    razon_social: "CONSUMIDOR FINAL".to_string(),
+                    direccion: None,
+                    correo: None,
+                    guardar_en_catalogo: false,
+                    propina: Decimal::ZERO,
+                    formas_pago: vec![],
+                    detalles: vec![DetalleFactura {
+                        codigo_principal: "MCP-1".to_string(),
+                        codigo_auxiliar: None,
+                        descripcion: "Item MCP".to_string(),
+                        cantidad: Decimal::ONE,
+                        precio_unitario: Decimal::TEN,
+                        descuento: Decimal::ZERO,
+                        tarifa_iva: TarifaIva::Quince,
+                    }],
+                    info_adicional: vec![],
+                },
+            ),
+        },
+    ))));
+    assert_eq!(app.vista_actual, Vista::Emitir);
+    assert_eq!(app.emitir.lineas[0].codigo_principal, "MCP-1");
+    let _ = app.update(Message::McpEvento(McpUiEvent::LimpiarBorrador { nota: None }));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
