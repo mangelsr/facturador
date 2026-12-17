@@ -284,6 +284,7 @@ impl FacturadorApp {
                 texto: Some(self.historial.filtro_texto.clone()),
                 tipo_comprobante: self.historial.filtro_tipo.to_tipo(),
                 estado: self.historial.filtro_estado.to_estado(),
+                ambiente: self.historial.filtro_ambiente.to_ambiente(),
                 limite: Some(POR_PAGINA_HISTORIAL),
                 offset: Some(self.historial.pagina * POR_PAGINA_HISTORIAL),
                 ..Default::default()
@@ -600,6 +601,12 @@ impl FacturadorApp {
             }
             HistorialMessage::FiltroEstadoChanged(est) => {
                 self.historial.filtro_estado = est;
+                self.historial.pagina = 0;
+                self.recargar_historial();
+                Task::none()
+            }
+            HistorialMessage::FiltroAmbienteChanged(amb) => {
+                self.historial.filtro_ambiente = amb;
                 self.historial.pagina = 0;
                 self.recargar_historial();
                 Task::none()

@@ -8,12 +8,12 @@ use iced::widget::{
 use iced::{Alignment, Element, Length};
 use rust_decimal::Decimal;
 
-use crate::domain::TipoComprobante;
+use crate::domain::{Ambiente, TipoComprobante};
 use crate::storage::models::{EstadoFactura, FacturaRegistro};
 use crate::ui::theme::{
-    badge_estado_style, card_style, input_rounded_style, pick_rounded_style, primary_btn_style,
-    secondary_btn_style, text_danger_style, text_muted_style, text_primary_style,
-    text_success_style, text_warning_style,
+    badge_ambiente_style, badge_estado_style, card_style, input_rounded_style, pick_rounded_style,
+    primary_btn_style, secondary_btn_style, text_danger_style, text_muted_style,
+    text_primary_style, text_success_style, text_warning_style,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +98,35 @@ impl fmt::Display for OpcionFiltroTipo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpcionFiltroAmbiente {
+    Todos,
+    Pruebas,
+    Produccion,
+}
+
+impl OpcionFiltroAmbiente {
+    pub const TODAS: [Self; 3] = [Self::Todos, Self::Pruebas, Self::Produccion];
+
+    pub fn to_ambiente(self) -> Option<Ambiente> {
+        match self {
+            Self::Todos => None,
+            Self::Pruebas => Some(Ambiente::Pruebas),
+            Self::Produccion => Some(Ambiente::Produccion),
+        }
+    }
+}
+
+impl fmt::Display for OpcionFiltroAmbiente {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Todos => write!(f, "Todos los ambientes"),
+            Self::Pruebas => write!(f, "Pruebas (Sin validez)"),
+            Self::Produccion => write!(f, "Producción"),
+        }
+    }
+}
+
 pub const POR_PAGINA_HISTORIAL: usize = 25;
 
 #[derive(Debug, Clone)]
@@ -105,6 +134,7 @@ pub enum HistorialMessage {
     FiltroTextoChanged(String),
     FiltroTipoChanged(OpcionFiltroTipo),
     FiltroEstadoChanged(OpcionFiltroEstado),
+    FiltroAmbienteChanged(OpcionFiltroAmbiente),
     PaginaAnterior,
     PaginaSiguiente,
     Refrescar,
@@ -120,6 +150,7 @@ pub struct HistorialState {
     pub filtro_texto: String,
     pub filtro_tipo: OpcionFiltroTipo,
     pub filtro_estado: OpcionFiltroEstado,
+    pub filtro_ambiente: OpcionFiltroAmbiente,
     pub pagina: usize,
     pub total_registros: usize,
     pub facturas: Vec<FacturaRegistro>,
@@ -132,6 +163,7 @@ impl Default for HistorialState {
             filtro_texto: String::new(),
             filtro_tipo: OpcionFiltroTipo::Todos,
             filtro_estado: OpcionFiltroEstado::Todos,
+            filtro_ambiente: OpcionFiltroAmbiente::Todos,
             pagina: 0,
             total_registros: 0,
             facturas: Vec::new(),
@@ -166,22 +198,49 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
         .filter(|f| f.estado == EstadoFactura::Autorizado)
         .count();
     let pendientes_o_error = total_count.saturating_sub(autorizadas);
-    let monto_autorizado: Decimal = state
+    let pruebas_count = state
         .facturas
         .iter()
-        .filter(|f| f.estado == EstadoFactura::Autorizado)
+        .filter(|f| f.ambiente == Ambiente::Pruebas)
+        .count();
+    let monto_produccion: Decimal = state
+        .facturas
+        .iter()
+        .filter(|f| f.estado == EstadoFactura::Autorizado && f.ambiente == Ambiente::Produccion)
         .map(|f| f.importe_total)
         .sum();
+    let monto_pruebas: Decimal = state
+        .facturas
+        .iter()
+        .filter(|f| f.estado == EstadoFactura::Autorizado && f.ambiente == Ambiente::Pruebas)
+        .map(|f| f.importe_total)
+        .sum();
+
+    let (titulo_monto, valor_monto, estilo_monto) = if pruebas_count > 0 && monto_produccion.is_zero() {
+        (
+            "Autorizado Pruebas (Sin validez)",
+            format!("${:.2}", monto_pruebas),
+            text_warning_style as fn(&iced::Theme) -> iced::widget::text::Style,
+        )
+    } else if pruebas_count > 0 {
+        (
+            "Facturado Producción",
+            format!("${:.2}", monto_produccion),
+            text_success_style as fn(&iced::Theme) -> iced::widget::text::Style,
+        )
+    } else {
+        (
+            "Facturado Autorizado",
+            format!("${:.2}", monto_produccion),
+            text_success_style as fn(&iced::Theme) -> iced::widget::text::Style,
+        )
+    };
 
     let kpis = row![
         kpi_card("Comprobantes", total_count.to_string(), text_primary_style),
         kpi_card("Autorizados", autorizadas.to_string(), text_success_style),
         kpi_card("En espera / Error", pendientes_o_error.to_string(), text_warning_style),
-        kpi_card(
-            "Facturado Autorizado",
-            format!("${:.2}", monto_autorizado),
-            text_success_style
-        ),
+        kpi_card(titulo_monto, valor_monto, estilo_monto),
     ]
     .spacing(12);
 
@@ -195,19 +254,26 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
             .on_input(HistorialMessage::FiltroTextoChanged)
             .width(Length::Fill),
             pick_list(
+                OpcionFiltroAmbiente::TODAS,
+                Some(state.filtro_ambiente),
+                HistorialMessage::FiltroAmbienteChanged,
+            )
+            .style(pick_rounded_style)
+            .width(Length::Fixed(180.0)),
+            pick_list(
                 OpcionFiltroTipo::TODAS,
                 Some(state.filtro_tipo),
                 HistorialMessage::FiltroTipoChanged,
             )
             .style(pick_rounded_style)
-            .width(Length::Fixed(185.0)),
+            .width(Length::Fixed(175.0)),
             pick_list(
                 OpcionFiltroEstado::TODAS,
                 Some(state.filtro_estado),
                 HistorialMessage::FiltroEstadoChanged,
             )
             .style(pick_rounded_style)
-            .width(Length::Fixed(205.0)),
+            .width(Length::Fixed(185.0)),
             button(text("Actualizar").size(13))
                 .padding([8, 14])
                 .style(secondary_btn_style)
@@ -311,11 +377,26 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                 acciones = acciones.push(btn_mail);
             }
 
+            let es_pruebas = fac.ambiente == Ambiente::Pruebas;
+            let etiqueta_ambiente = if es_pruebas {
+                "PRUEBAS • SIN VALIDEZ"
+            } else {
+                "PRODUCCIÓN"
+            };
+            let estilo_total = if es_pruebas {
+                text_warning_style
+            } else {
+                text_success_style
+            };
+
             let mut card_col = column![
                 row![
                     container(text(fac.tipo_comprobante.etiqueta_corta()).size(10))
                         .padding([2, 7])
                         .style(badge_estado_style(fac.estado)),
+                    container(text(etiqueta_ambiente).size(10))
+                        .padding([2, 8])
+                        .style(badge_ambiente_style(fac.ambiente)),
                     text(numero).size(15),
                     text(fac.fecha_emision.format("%d/%m/%Y").to_string())
                         .size(13)
@@ -331,9 +412,9 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                     .width(Length::Fill),
                     text(format!("${:.2}", fac.importe_total))
                         .size(16)
-                        .style(text_success_style),
+                        .style(estilo_total),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Alignment::Center),
                 row![
                     text(format!("Clave: {}", fac.clave_acceso))
@@ -345,6 +426,14 @@ pub fn view_historial<'a>(state: &'a HistorialState) -> Element<'a, HistorialMes
                 .align_y(Alignment::Center),
             ]
             .spacing(8);
+
+            if es_pruebas {
+                card_col = card_col.push(
+                    text("Documento emitido en ambiente de pruebas del SRI (sin validez tributaria).")
+                        .size(11)
+                        .style(text_warning_style),
+                );
+            }
 
             if !fac.mensajes_sri.is_empty() {
                 card_col = card_col.push(rule::horizontal(1));
@@ -471,15 +560,21 @@ mod tests {
             let _ = op.to_estado();
             assert!(!op.to_string().is_empty());
         }
+        for op in OpcionFiltroAmbiente::TODAS {
+            let _ = op.to_ambiente();
+            assert!(!op.to_string().is_empty());
+        }
 
         // Lista vacía
         let mut st = HistorialState::default();
         let _ = view_historial(&st);
 
-        // Lista con varios estados y clave ocupada
+        // Lista con varios estados, ambientes y clave ocupada
+        let mut fac_prod = factura_reg("CLAVE-2", EstadoFactura::Autorizado, true);
+        fac_prod.ambiente = Ambiente::Produccion;
         st.facturas = vec![
             factura_reg("CLAVE-1", EstadoFactura::Autorizado, false),
-            factura_reg("CLAVE-2", EstadoFactura::Autorizado, true),
+            fac_prod,
             factura_reg("CLAVE-3", EstadoFactura::Recibida, false),
             factura_reg("CLAVE-4", EstadoFactura::Firmado, false),
             factura_reg("CLAVE-5", EstadoFactura::NoAutorizado, false),

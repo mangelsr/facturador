@@ -592,6 +592,7 @@ async fn procesar_respuesta_emision_sri(
                         &smtp_cfg,
                         &smtp_pass,
                         &AdjuntoFacturaEmail {
+                            ambiente: comprobante.ambiente(),
                             destinatario: correo_dest,
                             nombre_destinatario: comprobante.razon_social_receptor(),
                             razon_social_emisor: comprobante.razon_social_emisor(),
@@ -1175,6 +1176,7 @@ pub async fn reenviar_factura_email(
         &smtp_reenvio,
         &smtp_pass,
         &AdjuntoFacturaEmail {
+            ambiente: reg.ambiente,
             destinatario: &destinatario,
             nombre_destinatario: &reg.cliente_razon_social,
             razon_social_emisor: &emisor.razon_social,

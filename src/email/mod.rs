@@ -5,6 +5,7 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use thiserror::Error;
 
+use crate::domain::Ambiente;
 use crate::storage::models::ConfigSmtp;
 
 #[derive(Debug, Error)]
@@ -24,6 +25,7 @@ pub enum EmailError {
 
 /// Datos y adjuntos para enviar una factura autorizada al cliente.
 pub struct AdjuntoFacturaEmail<'a> {
+    pub ambiente: Ambiente,
     pub destinatario: &'a str,
     pub nombre_destinatario: &'a str,
     pub razon_social_emisor: &'a str,
@@ -71,6 +73,59 @@ fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
     let fecha = escape_html(datos.fecha_emision);
     let clave = escape_html(datos.clave_acceso);
     let total = escape_html(datos.importe_total);
+    let es_pruebas = datos.ambiente == Ambiente::Pruebas;
+
+    let (
+        header_style,
+        badge_style,
+        badge_texto,
+        subtitulo_header,
+        titulo_doc,
+        aviso_pruebas_row,
+        etiqueta_ambiente,
+        color_ambiente,
+        color_total,
+        nota_xml,
+        pie_nota,
+    ) = if es_pruebas {
+        (
+            "background-color:#b45309; background:linear-gradient(135deg, #b45309 0%, #92400e 100%); padding:28px 28px 24px 28px;",
+            "display:inline-block; background-color:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:12px; font-weight:700; letter-spacing:0.4px; padding:4px 10px; border-radius:999px;",
+            "&#9888; AMBIENTE DE PRUEBAS &bull; SIN VALIDEZ TRIBUTARIA",
+            "#fde68a",
+            "Factura Electrónica (PRUEBAS)",
+            r#"<tr>
+            <td style="padding:18px 28px 0 28px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#fef3c7; border:1px solid #f59e0b; border-radius:8px;">
+                <tr>
+                  <td style="padding:12px 16px; font-size:13px; line-height:1.5; color:#92400e;">
+                    <strong>Documento de prueba:</strong> Este comprobante fue emitido en el <strong>ambiente de pruebas del SRI</strong> y <strong>no tiene validez tributaria</strong> ni efectos fiscales.
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>"#,
+            "PRUEBAS (Sin validez tributaria)",
+            "#b45309",
+            "#b45309",
+            "Archivo XML generado en el ambiente de pruebas del SRI (sin validez tributaria).",
+            "Este es un envío de prueba generado en el ambiente de pruebas del SRI. No tiene validez tributaria.",
+        )
+    } else {
+        (
+            "background-color:#1c4d8a; background:linear-gradient(135deg, #1c4d8a 0%, #153a6b 100%); padding:28px 28px 24px 28px;",
+            "display:inline-block; background-color:#dcfce7; color:#166534; font-size:12px; font-weight:700; letter-spacing:0.4px; padding:4px 10px; border-radius:999px;",
+            "&#10003; AUTORIZADO POR EL SRI",
+            "#cbd5e1",
+            "Factura Electrónica",
+            "",
+            "Producción",
+            "#166534",
+            "#1c4d8a",
+            "Archivo tributario válido ante el SRI.",
+            "Este es un envío automático de comprobantes electrónicos. Por favor, conserve el archivo XML y PDF para su respaldo tributario.",
+        )
+    };
 
     format!(
         r#"<!DOCTYPE html>
@@ -86,26 +141,27 @@ fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px; background-color:#ffffff; border-radius:12px; overflow:hidden; border:1px solid #e2e8f0;">
           <tr>
-            <td style="background-color:#1c4d8a; background:linear-gradient(135deg, #1c4d8a 0%, #153a6b 100%); padding:28px 28px 24px 28px;">
+            <td style="{header_style}">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 <tr>
                   <td>
-                    <span style="display:inline-block; background-color:#dcfce7; color:#166534; font-size:12px; font-weight:700; letter-spacing:0.4px; padding:4px 10px; border-radius:999px;">&#10003; AUTORIZADO POR EL SRI</span>
+                    <span style="{badge_style}">{badge_texto}</span>
                   </td>
                 </tr>
                 <tr>
                   <td style="padding-top:12px;">
-                    <h1 style="margin:0; font-size:22px; line-height:1.25; font-weight:700; color:#ffffff;">Factura Electrónica</h1>
-                    <p style="margin:4px 0 0 0; font-size:14px; color:#cbd5e1;">{emisor}</p>
+                    <h1 style="margin:0; font-size:22px; line-height:1.25; font-weight:700; color:#ffffff;">{titulo_doc}</h1>
+                    <p style="margin:4px 0 0 0; font-size:14px; color:{subtitulo_header};">{emisor}</p>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
+          {aviso_pruebas_row}
           <tr>
             <td style="padding:26px 28px 14px 28px;">
               <p style="margin:0 0 10px 0; font-size:15px; line-height:1.5; color:#0f172a;">Estimado/a <strong>{destinatario}</strong>,</p>
-              <p style="margin:0; font-size:14px; line-height:1.6; color:#475569;">Le informamos que su comprobante electrónico ha sido emitido y autorizado correctamente. A continuación encontrará el resumen:</p>
+              <p style="margin:0; font-size:14px; line-height:1.6; color:#475569;">Le informamos que su comprobante electrónico ha sido procesado. A continuación encontrará el resumen:</p>
             </td>
           </tr>
           <tr>
@@ -115,13 +171,19 @@ fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
                   <td style="padding:18px 20px;">
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                       <tr>
-                        <td width="55%" valign="top" style="padding-bottom:14px;">
+                        <td width="55%" valign="top" style="padding-bottom:12px;">
                           <div style="font-size:12px; color:#64748b; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:4px;">Nro. de Comprobante</div>
                           <div style="font-size:15px; font-weight:700; color:#0f172a;">{numero}</div>
                         </td>
-                        <td width="45%" valign="top" align="right" style="padding-bottom:14px;">
+                        <td width="45%" valign="top" align="right" style="padding-bottom:12px;">
                           <div style="font-size:12px; color:#64748b; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:4px;">Fecha de Emisión</div>
                           <div style="font-size:15px; font-weight:600; color:#0f172a;">{fecha}</div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td colspan="2" style="padding-bottom:14px;">
+                          <div style="font-size:12px; color:#64748b; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:4px;">Ambiente</div>
+                          <div style="font-size:13px; font-weight:700; color:{color_ambiente};">{etiqueta_ambiente}</div>
                         </td>
                       </tr>
                     </table>
@@ -131,7 +193,7 @@ fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
                           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                             <tr>
                               <td valign="middle" style="font-size:13px; font-weight:600; color:#475569;">Valor Total</td>
-                              <td valign="middle" align="right" style="font-size:24px; font-weight:800; color:#1c4d8a;">${total}</td>
+                              <td valign="middle" align="right" style="font-size:24px; font-weight:800; color:{color_total};">${total}</td>
                             </tr>
                           </table>
                         </td>
@@ -157,7 +219,7 @@ fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
                   <td style="padding:14px 16px; font-size:13px; line-height:1.55; color:#1e3a8a;">
                     <strong>Archivos adjuntos en este correo:</strong><br />
                     &#8226; <strong>RIDE (PDF):</strong> Representación impresa del comprobante.<br />
-                    &#8226; <strong>XML Autorizado:</strong> Archivo tributario válido ante el SRI.
+                    &#8226; <strong>XML Autorizado:</strong> {nota_xml}
                   </td>
                 </tr>
               </table>
@@ -166,7 +228,7 @@ fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
           <tr>
             <td style="background-color:#f8fafc; border-top:1px solid #e2e8f0; padding:18px 28px; text-align:center;">
               <p style="margin:0 0 4px 0; font-size:13px; font-weight:600; color:#334155;">Gracias por su preferencia — {emisor}</p>
-              <p style="margin:0; font-size:12px; color:#64748b;">Este es un envío automático de comprobantes electrónicos. Por favor, conserve el archivo XML y PDF para su respaldo tributario.</p>
+              <p style="margin:0; font-size:12px; color:#64748b;">{pie_nota}</p>
             </td>
           </tr>
         </table>
@@ -186,14 +248,34 @@ pub fn construir_mensaje_factura(
     let from = parse_mailbox(&cfg.remitente_nombre, &cfg.remitente_correo)?;
     let to = parse_mailbox(datos.nombre_destinatario, datos.destinatario)?;
 
-    let asunto = format!(
-        "Factura Electrónica {} - {}",
-        datos.numero_factura, datos.razon_social_emisor
-    );
+    let es_pruebas = datos.ambiente == Ambiente::Pruebas;
+    let asunto = if es_pruebas {
+        format!(
+            "[PRUEBAS - SIN VALIDEZ TRIBUTARIA] Factura Electrónica {} - {}",
+            datos.numero_factura, datos.razon_social_emisor
+        )
+    } else {
+        format!(
+            "Factura Electrónica {} - {}",
+            datos.numero_factura, datos.razon_social_emisor
+        )
+    };
+
+    let aviso_plano = if es_pruebas {
+        "*** AMBIENTE DE PRUEBAS: ESTE COMPROBANTE NO TIENE VALIDEZ TRIBUTARIA ***\n\n"
+    } else {
+        ""
+    };
+    let ambiente_plano = if es_pruebas {
+        "PRUEBAS (Sin validez tributaria)"
+    } else {
+        "Producción"
+    };
 
     let texto_plano = format!(
-        "Estimado/a {},\n\nAdjuntamos su comprobante electrónico emitido por {}.\n\n\
+        "{aviso_plano}Estimado/a {},\n\nAdjuntamos su comprobante electrónico emitido por {}.\n\n\
          - Factura Nro.: {}\n\
+         - Ambiente: {ambiente_plano}\n\
          - Fecha de emisión: {}\n\
          - Clave de acceso: {}\n\
          - Valor total: ${}\n\n\
@@ -308,6 +390,7 @@ mod tests {
         let msg = construir_mensaje_factura(
             &cfg,
             &AdjuntoFacturaEmail {
+                ambiente: Ambiente::Produccion,
                 destinatario: "cliente@correo.ec",
                 nombre_destinatario: "Juan Pérez",
                 razon_social_emisor: "Mi Empresa S.A.",
@@ -343,6 +426,7 @@ mod tests {
             habilitado: false,
         };
         let adj = AdjuntoFacturaEmail {
+            ambiente: Ambiente::Pruebas,
             destinatario: "cliente@correo.ec",
             nombre_destinatario: "",
             razon_social_emisor: "Empresa",
@@ -453,6 +537,7 @@ mod tests {
         let msg = construir_mensaje_factura(
             &cfg,
             &AdjuntoFacturaEmail {
+                ambiente: Ambiente::Pruebas,
                 destinatario: "cliente@correo.ec",
                 nombre_destinatario: "Juan <script>alert(1)</script> & Cía",
                 razon_social_emisor: "Comercial \"A & B\" S.A.",
@@ -478,5 +563,8 @@ mod tests {
         assert!(!html_section.contains("<script>"));
         assert!(html_section.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp;"));
         assert!(html_section.contains("Comercial &quot;A &amp; B&quot; S.A."));
+        assert!(raw.contains("[PRUEBAS - SIN VALIDEZ TRIBUTARIA]"));
+        assert!(html_section.contains("AMBIENTE DE PRUEBAS"));
+        assert!(html_section.contains("no tiene validez tributaria"));
     }
 }

@@ -355,52 +355,53 @@ pub fn alert_success_style(theme: &Theme) -> container::Style {
     }
 }
 
-pub fn banner_ambiente_style(ambiente: Ambiente) -> impl Fn(&Theme) -> container::Style {
+fn ambiente_colors(ambiente: Ambiente, dark: bool) -> (Color, Color, Color) {
+    match (ambiente, dark) {
+        (Ambiente::Pruebas, false) => (
+            Color::from_rgb8(254, 243, 199),
+            Color::from_rgb8(146, 64, 14),
+            Color::from_rgb8(245, 158, 11),
+        ),
+        (Ambiente::Pruebas, true) => (
+            Color::from_rgb8(69, 26, 3),
+            Color::from_rgb8(253, 230, 138),
+            Color::from_rgb8(217, 119, 6),
+        ),
+        (Ambiente::Produccion, false) => (
+            Color::from_rgb8(220, 252, 231),
+            Color::from_rgb8(22, 101, 52),
+            Color::from_rgb8(34, 197, 94),
+        ),
+        (Ambiente::Produccion, true) => (
+            Color::from_rgb8(5, 46, 22),
+            Color::from_rgb8(134, 239, 172),
+            Color::from_rgb8(22, 163, 74),
+        ),
+    }
+}
+
+fn ambiente_container_style(ambiente: Ambiente, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |theme: &Theme| {
-        let dark = is_dark(theme);
-        match (ambiente, dark) {
-            (Ambiente::Pruebas, false) => container::Style {
-                background: Some(Color::from_rgb8(254, 243, 199).into()),
-                text_color: Some(Color::from_rgb8(146, 64, 14)),
-                border: Border {
-                    color: Color::from_rgb8(245, 158, 11),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
+        let (bg, fg, border) = ambiente_colors(ambiente, is_dark(theme));
+        container::Style {
+            background: Some(bg.into()),
+            text_color: Some(fg),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: radius.into(),
             },
-            (Ambiente::Pruebas, true) => container::Style {
-                background: Some(Color::from_rgb8(69, 26, 3).into()),
-                text_color: Some(Color::from_rgb8(253, 230, 138)),
-                border: Border {
-                    color: Color::from_rgb8(217, 119, 6),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            },
-            (Ambiente::Produccion, false) => container::Style {
-                background: Some(Color::from_rgb8(220, 252, 231).into()),
-                text_color: Some(Color::from_rgb8(22, 101, 52)),
-                border: Border {
-                    color: Color::from_rgb8(34, 197, 94),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            },
-            (Ambiente::Produccion, true) => container::Style {
-                background: Some(Color::from_rgb8(5, 46, 22).into()),
-                text_color: Some(Color::from_rgb8(134, 239, 172)),
-                border: Border {
-                    color: Color::from_rgb8(22, 163, 74),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            },
+            ..Default::default()
         }
     }
+}
+
+pub fn banner_ambiente_style(ambiente: Ambiente) -> impl Fn(&Theme) -> container::Style {
+    ambiente_container_style(ambiente, 8.0)
+}
+
+pub fn badge_ambiente_style(ambiente: Ambiente) -> impl Fn(&Theme) -> container::Style {
+    ambiente_container_style(ambiente, 12.0)
 }
 
 pub fn badge_estado_style(estado: EstadoFactura) -> impl Fn(&Theme) -> container::Style {
