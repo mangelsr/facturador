@@ -673,7 +673,7 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
     .style(card_style)
     .width(Length::Fill);
 
-    let mut root = column![
+    let root = column![
         banner,
         emisor_card,
         p12_card,
@@ -682,8 +682,10 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
         diagnostico_card,
     ]
     .spacing(14);
+
+    let mut layout = column![].spacing(10).height(Length::Fill);
     if let Some(ok) = &state.mensaje_ok {
-        root = root.push(
+        layout = layout.push(
             container(text(ok).size(13))
                 .padding(12)
                 .style(alert_success_style)
@@ -691,15 +693,16 @@ pub fn view_config<'a>(state: &'a ConfigState) -> Element<'a, ConfigMessage> {
         );
     }
     if let Some(err) = &state.mensaje_error {
-        root = root.push(
+        layout = layout.push(
             container(text(err).size(13))
                 .padding(12)
                 .style(alert_error_style)
                 .width(Length::Fill),
         );
     }
+    layout = layout.push(scrollable(root).height(Length::Fill));
 
-    scrollable(root).height(Length::Fill).into()
+    layout.into()
 }
 
 #[cfg(test)]

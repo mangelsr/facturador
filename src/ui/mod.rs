@@ -24,7 +24,7 @@ use crate::mcp::{
     ejecutar_servidor_http_ui, leer_config_mcp_db, snippet_config_http, snippet_config_stdio,
 };
 use crate::ride::abrir_pdf_en_visor;
-use crate::storage::SqliteStorage;
+use crate::storage::{CampoRutaEmisor, SqliteStorage};
 use crate::storage::models::FiltroFacturas;
 use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD, SECRETO_SMTP_PASSWORD};
 use crate::ui::catalogos::{
@@ -1037,6 +1037,14 @@ impl FacturadorApp {
                     self.estado_global = format!("Ruta de log copiada: {}", self.config.log_path);
                     iced::clipboard::write(self.config.log_path.clone())
                 }
+            }
+            ConfigMessage::LogoElegido(Some(p)) => {
+                let _ = self
+                    .services
+                    .db
+                    .actualizar_ruta_emisor(CampoRutaEmisor::Logo, &p);
+                update_config_local(&mut self.config, ConfigMessage::LogoElegido(Some(p)));
+                Task::none()
             }
             otro => {
                 update_config_local(&mut self.config, otro);

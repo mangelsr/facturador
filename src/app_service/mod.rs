@@ -19,7 +19,7 @@ use crate::sri::firma::CertificadoFirma;
 use crate::sri::soap::ClienteSri;
 use crate::ride::RideError;
 use crate::email::EmailError;
-use crate::storage::{SqliteStorage, StorageError};
+use crate::storage::{CampoRutaEmisor, SqliteStorage, StorageError};
 use crate::storage::secrets::{AlmacenSecretos, SECRETO_P12_PASSWORD};
 
 pub use csv_io::{
@@ -199,15 +199,18 @@ impl AppServices {
         path: String,
         password: String,
     ) -> Result<(InfoCertificado, bool), AppError> {
+        let db = Arc::clone(&self.db);
         let secretos = Arc::clone(&self.secretos);
         run_blocking(move || {
             let info = inspeccionar_p12(&path, &password)?;
             let persisted = secretos
                 .guardar(SECRETO_P12_PASSWORD, &password)
                 .map_err(AppError::Otro)?;
+            let emisor_actualizado = db.actualizar_ruta_emisor(CampoRutaEmisor::P12, &path)?;
             info!(
                 titular = %info.titular,
                 persisted_en_keyring = persisted,
+                emisor_actualizado,
                 "Certificado .p12 verificado"
             );
             Ok((info, persisted))

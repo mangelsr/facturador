@@ -829,6 +829,19 @@ async fn app_services_ejecuta_tareas_bloqueantes_en_background() {
         secretos.obtener(SECRETO_P12_PASSWORD).unwrap().as_deref(),
         Some("secret")
     );
+    // Si existe emisor previo sin p12_path, verificar_y_guardar_p12 lo persiste en SQLite.
+    db.guardar_emisor(&emisor_demo(None)).unwrap();
+    services
+        .verificar_y_guardar_p12(
+            p12_path.to_string_lossy().to_string(),
+            "secret".to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        db.obtener_emisor().unwrap().unwrap().p12_path.as_deref(),
+        Some(p12_path.to_string_lossy().as_ref())
+    );
 
     let cli_csv_path = dir.join("clientes.csv");
     fs::write(

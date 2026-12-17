@@ -21,6 +21,12 @@ use crate::storage::models::{
     MensajeSriGuardado, Producto, PuntoEmision,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampoRutaEmisor {
+    Logo,
+    P12,
+}
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("error de SQLite: {0}")]
@@ -267,6 +273,31 @@ impl SqliteStorage {
             ],
         )?;
         Ok(())
+    }
+
+    /// Actualiza únicamente la ruta de logo o certificado `.p12` si el emisor ya fue guardado.
+    pub fn actualizar_ruta_emisor(
+        &self,
+        campo: CampoRutaEmisor,
+        ruta: &str,
+    ) -> Result<bool, StorageError> {
+        let conn = self.conn()?;
+        let trimmed = ruta.trim();
+        let val = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        let sql = match campo {
+            CampoRutaEmisor::Logo => {
+                "UPDATE emisor SET logo_path = ?1, actualizado_en = ?2 WHERE id = 1"
+            }
+            CampoRutaEmisor::P12 => {
+                "UPDATE emisor SET p12_path = ?1, actualizado_en = ?2 WHERE id = 1"
+            }
+        };
+        let updated = conn.execute(sql, params![val, ahora_iso()])?;
+        Ok(updated > 0)
     }
 
     pub fn obtener_smtp(&self) -> Result<Option<ConfigSmtp>, StorageError> {
