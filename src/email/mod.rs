@@ -63,6 +63,121 @@ fn parse_mailbox(nombre: &str, correo: &str) -> Result<Mailbox, EmailError> {
     Ok(Mailbox::new(name, addr))
 }
 
+/// Construye el cuerpo HTML estilizado y compatible con clientes de correo (tablas + CSS en línea).
+fn construir_html_factura(datos: &AdjuntoFacturaEmail<'_>) -> String {
+    let emisor = escape_html(datos.razon_social_emisor);
+    let destinatario = escape_html(datos.nombre_destinatario);
+    let numero = escape_html(datos.numero_factura);
+    let fecha = escape_html(datos.fecha_emision);
+    let clave = escape_html(datos.clave_acceso);
+    let total = escape_html(datos.importe_total);
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Comprobante Electrónico Autorizado</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f1f5f9; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color:#1e293b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f1f5f9; padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px; background-color:#ffffff; border-radius:12px; overflow:hidden; border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:#1c4d8a; background:linear-gradient(135deg, #1c4d8a 0%, #153a6b 100%); padding:28px 28px 24px 28px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td>
+                    <span style="display:inline-block; background-color:#dcfce7; color:#166534; font-size:12px; font-weight:700; letter-spacing:0.4px; padding:4px 10px; border-radius:999px;">&#10003; AUTORIZADO POR EL SRI</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding-top:12px;">
+                    <h1 style="margin:0; font-size:22px; line-height:1.25; font-weight:700; color:#ffffff;">Factura Electrónica</h1>
+                    <p style="margin:4px 0 0 0; font-size:14px; color:#cbd5e1;">{emisor}</p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px 28px 14px 28px;">
+              <p style="margin:0 0 10px 0; font-size:15px; line-height:1.5; color:#0f172a;">Estimado/a <strong>{destinatario}</strong>,</p>
+              <p style="margin:0; font-size:14px; line-height:1.6; color:#475569;">Le informamos que su comprobante electrónico ha sido emitido y autorizado correctamente. A continuación encontrará el resumen:</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:8px 28px 18px 28px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:10px;">
+                <tr>
+                  <td style="padding:18px 20px;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        <td width="55%" valign="top" style="padding-bottom:14px;">
+                          <div style="font-size:12px; color:#64748b; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:4px;">Nro. de Comprobante</div>
+                          <div style="font-size:15px; font-weight:700; color:#0f172a;">{numero}</div>
+                        </td>
+                        <td width="45%" valign="top" align="right" style="padding-bottom:14px;">
+                          <div style="font-size:12px; color:#64748b; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:4px;">Fecha de Emisión</div>
+                          <div style="font-size:15px; font-weight:600; color:#0f172a;">{fecha}</div>
+                        </td>
+                      </tr>
+                    </table>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        <td style="border-top:1px solid #e2e8f0; padding-top:14px;">
+                          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                            <tr>
+                              <td valign="middle" style="font-size:13px; font-weight:600; color:#475569;">Valor Total</td>
+                              <td valign="middle" align="right" style="font-size:24px; font-weight:800; color:#1c4d8a;">${total}</td>
+                            </tr>
+                          </table>
+                        </td>
+                      </tr>
+                    </table>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:14px;">
+                      <tr>
+                        <td style="background-color:#ffffff; border:1px dashed #cbd5e1; border-radius:8px; padding:10px 12px;">
+                          <div style="font-size:12px; color:#64748b; margin-bottom:4px;">Clave de Acceso (SRI)</div>
+                          <div style="font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size:12px; color:#0f172a; word-break:break-all; line-height:1.45;">{clave}</div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 28px 24px 28px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#eff6ff; border:1px solid #bfdbfe; border-radius:8px;">
+                <tr>
+                  <td style="padding:14px 16px; font-size:13px; line-height:1.55; color:#1e3a8a;">
+                    <strong>Archivos adjuntos en este correo:</strong><br />
+                    &#8226; <strong>RIDE (PDF):</strong> Representación impresa del comprobante.<br />
+                    &#8226; <strong>XML Autorizado:</strong> Archivo tributario válido ante el SRI.
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#f8fafc; border-top:1px solid #e2e8f0; padding:18px 28px; text-align:center;">
+              <p style="margin:0 0 4px 0; font-size:13px; font-weight:600; color:#334155;">Gracias por su preferencia — {emisor}</p>
+              <p style="margin:0; font-size:12px; color:#64748b;">Este es un envío automático de comprobantes electrónicos. Por favor, conserve el archivo XML y PDF para su respaldo tributario.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"#
+    )
+}
+
 /// Construye el correo MIME multiparte con cuerpo texto/HTML + XML + RIDE PDF adjuntos.
 pub fn construir_mensaje_factura(
     cfg: &ConfigSmtp,
@@ -91,26 +206,7 @@ pub fn construir_mensaje_factura(
         datos.importe_total,
     );
 
-    let html = format!(
-        "<div style=\"font-family: sans-serif; color: #1f2937;\">\
-           <h2 style=\"color: #1c4d8a;\">Comprobante Electrónico Autorizado</h2>\
-           <p>Estimado/a <strong>{}</strong>,</p>\
-           <p>Adjuntamos su factura electrónica emitida por <strong>{}</strong>:</p>\
-           <ul>\
-             <li><strong>Factura Nro.:</strong> {}</li>\
-             <li><strong>Fecha de emisión:</strong> {}</li>\
-             <li><strong>Clave de acceso:</strong> <code>{}</code></li>\
-             <li><strong>Valor total:</strong> ${}</li>\
-           </ul>\
-           <p>En este correo encontrará adjuntos el archivo <strong>XML autorizado</strong> y su representación impresa <strong>RIDE (PDF)</strong>.</p>\
-         </div>",
-        escape_html(datos.nombre_destinatario),
-        escape_html(datos.razon_social_emisor),
-        escape_html(datos.numero_factura),
-        escape_html(datos.fecha_emision),
-        escape_html(datos.clave_acceso),
-        escape_html(datos.importe_total),
-    );
+    let html = construir_html_factura(datos);
 
     let xml_part = Attachment::new(format!("{}.xml", datos.clave_acceso)).body(
         datos.xml_autorizado.to_vec(),
