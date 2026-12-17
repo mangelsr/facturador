@@ -1165,8 +1165,14 @@ pub async fn reenviar_factura_email(
     let total_str = format!("{:.2}", redondear_2(reg.importe_total));
     let fecha_str = reg.fecha_emision.format("%d/%m/%Y").to_string();
 
-    enviar_factura_email(
-        &smtp,
+    let mut smtp_reenvio = smtp;
+    // El checkbox en Configuración controla el envío automático al emitir; el reenvío manual solo requiere host y remitente.
+    if !smtp_reenvio.host.trim().is_empty() && !smtp_reenvio.remitente_correo.trim().is_empty() {
+        smtp_reenvio.habilitado = true;
+    }
+
+    if let Err(e) = enviar_factura_email(
+        &smtp_reenvio,
         &smtp_pass,
         &AdjuntoFacturaEmail {
             destinatario: &destinatario,
@@ -1180,7 +1186,11 @@ pub async fn reenviar_factura_email(
             ride_pdf: &pdf_bytes,
         },
     )
-    .await?;
+    .await
+    {
+        warn!(clave_acceso = %reg.clave_acceso, error = %e, "Falló reenvío SMTP manual");
+        return Err(e.into());
+    }
 
     let clave_done = reg.clave_acceso.clone();
     run_blocking(move || {

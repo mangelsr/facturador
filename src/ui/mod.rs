@@ -345,8 +345,12 @@ impl FacturadorApp {
                 self.emitir.emitiendo = false;
                 match res {
                     Ok(r) => {
-                        self.estado_global =
-                            format!("Factura {} -> {}", r.numero_factura, r.estado.as_str());
+                        self.estado_global = match &r.nota_correo {
+                            Some(nota) => {
+                                format!("Factura {} -> {} | {nota}", r.numero_factura, r.estado.as_str())
+                            }
+                            None => format!("Factura {} -> {}", r.numero_factura, r.estado.as_str()),
+                        };
                         self.emitir.ultimo_resultado = Some(r);
                         self.recargar_catalogos();
                         self.recargar_historial();
@@ -441,8 +445,11 @@ impl FacturadorApp {
                 self.config.probando_smtp = false;
                 match res {
                     Ok(true) => {
-                        self.config.mensaje_ok =
-                            Some("Conexión SMTP verificada correctamente.".to_string());
+                        self.config.mensaje_ok = Some(if self.config.smtp_habilitado {
+                            "Conexión SMTP verificada correctamente.".to_string()
+                        } else {
+                            "Conexión SMTP verificada. Activa 'Habilitar envío automático' y pulsa 'Guardar SMTP' para enviar al emitir.".to_string()
+                        });
                     }
                     Ok(false) => {
                         self.config.mensaje_error =
@@ -925,16 +932,42 @@ impl FacturadorApp {
                     Task::none()
                 }
             },
+            ConfigMessage::SmtpHabilitadoToggled(b) => {
+                update_config_local(&mut self.config, ConfigMessage::SmtpHabilitadoToggled(b));
+                let _ = self.services.db.actualizar_smtp_habilitado(b);
+                Task::none()
+            }
             ConfigMessage::GuardarSmtp => match self.config.construir_smtp() {
                 Ok(smtp) => {
                     if let Err(e) = self.services.db.guardar_smtp(&smtp) {
                         self.config.mensaje_error = Some(e.to_string());
                     } else {
-                        let _ = self
+                        match self
                             .services
                             .secretos
-                            .guardar(SECRETO_SMTP_PASSWORD, &self.config.smtp_password);
-                        self.config.mensaje_ok = Some("Configuración SMTP guardada.".to_string());
+                            .guardar(SECRETO_SMTP_PASSWORD, &self.config.smtp_password)
+                        {
+                            Ok(persisted) => {
+                                let sufijo_pass = if persisted {
+                                    ""
+                                } else {
+                                    " (clave solo en memoria para esta sesión)"
+                                };
+                                let sufijo_auto = if smtp.habilitado {
+                                    ""
+                                } else {
+                                    " — Nota: 'Habilitar envío automático' está desmarcado."
+                                };
+                                self.config.mensaje_ok = Some(format!(
+                                    "Configuración SMTP guardada{sufijo_pass}{sufijo_auto}"
+                                ));
+                            }
+                            Err(e) => {
+                                self.config.mensaje_error = Some(format!(
+                                    "SMTP guardado, pero falló al guardar contraseña: {e}"
+                                ));
+                            }
+                        }
                     }
                     Task::none()
                 }

@@ -350,6 +350,16 @@ impl SqliteStorage {
         Ok(())
     }
 
+    /// Actualiza únicamente el estado `habilitado` de la configuración SMTP si existe.
+    pub fn actualizar_smtp_habilitado(&self, habilitado: bool) -> Result<bool, StorageError> {
+        let conn = self.conn()?;
+        let updated = conn.execute(
+            "UPDATE smtp_config SET habilitado = ?1 WHERE id = 1",
+            params![if habilitado { 1 } else { 0 }],
+        )?;
+        Ok(updated > 0)
+    }
+
     // -------------------------------------------------------------------------
     // Puntos de emisión y secuenciales atómicos
     // -------------------------------------------------------------------------

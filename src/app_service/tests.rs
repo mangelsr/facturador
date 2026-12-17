@@ -520,7 +520,7 @@ async fn cubre_flujo_emision_reconsulta_ride_duplicar_y_reenvio() {
     assert_eq!(res_proc.estado, EstadoFactura::Recibida);
 
     // Reenvío email sin override (usa correo del XML) con SMTP mock y errores de falta de password/destino
-    let (smtp_addr2, smtp_srv2) = spawn_mock_smtp(1).await;
+    let (smtp_addr2, smtp_srv2) = spawn_mock_smtp(2).await;
     db.guardar_smtp(&ConfigSmtp {
         host: smtp_addr2.ip().to_string(),
         port: smtp_addr2.port(),
@@ -531,6 +531,17 @@ async fn cubre_flujo_emision_reconsulta_ride_duplicar_y_reenvio() {
         habilitado: true,
     })
     .unwrap();
+    reenviar_factura_email(
+        Arc::clone(&db),
+        Arc::clone(&secretos),
+        res_aut_smtp.clave_acceso.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // El reenvío manual desde Historial funciona aunque el envío automático esté deshabilitado
+    assert!(db.actualizar_smtp_habilitado(false).unwrap());
     reenviar_factura_email(
         Arc::clone(&db),
         Arc::clone(&secretos),
